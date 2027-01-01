@@ -13,8 +13,9 @@ name = "rustchunk"
 crate-type = ["cdylib"]
 
 [features]
-default = ["bpe"]
+default = ["bpe", "hf-tokenizer"]
 bpe = ["rustchunk-token/bpe"]
+hf-tokenizer = ["rustchunk-token/hf-tokenizer"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }

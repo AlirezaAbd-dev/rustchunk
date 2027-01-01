@@ -291,3 +291,86 @@ fn cli_auto_detects_html_json_and_md_table_headers() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_hf_tokenizer_file_and_error_without_file() {
+    let exe = env!("CARGO_BIN_EXE_rustchunk");
+    let dir = std::env::temp_dir().join(format!(
+        "rustchunk_cli_hf_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let tok_path = dir.join("tokenizer.json");
+    let tok_json = r###"{
+  "version": "1.0",
+  "truncation": { "max_length": 4, "strategy": "LongestFirst", "stride": 0, "direction": "Right" },
+  "padding": { "strategy": { "Fixed": 16 }, "direction": "Right", "pad_to_multiple_of": null, "pad_id": 0, "pad_type_id": 0, "pad_token": "[PAD]" },
+  "added_tokens": [
+    { "id": 0, "content": "[PAD]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true },
+    { "id": 1, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true }
+  ],
+  "normalizer": { "type": "Lowercase" },
+  "pre_tokenizer": { "type": "Whitespace" },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordPiece",
+    "unk_token": "[UNK]",
+    "continuing_subword_prefix": "##",
+    "max_input_chars_per_word": 100,
+    "vocab": { "[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "rust": 4, "chunk": 5, "fast": 6 }
+  }
+}"###;
+    std::fs::write(&tok_path, tok_json).unwrap();
+
+    let doc_path = dir.join("doc.txt");
+    let text = "hello world rust chunk fast ".repeat(25); // 125 tokens, exceeds truncation=4
+    std::fs::write(&doc_path, &text).unwrap();
+
+    let out = Command::new(exe)
+        .arg(&doc_path)
+        .args([
+            "--tokenizer-file",
+            tok_path.to_str().unwrap(),
+            "--format",
+            "jsonl",
+            "--metadata",
+            "--max-tokens",
+            "20",
+            "--min-tokens",
+            "0",
+        ])
+        .output()
+        .expect("run cli hf");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(
+        lines.len() >= 6,
+        "expected >= 6 chunks for 125 tokens at max_tokens=20, got {stdout}"
+    );
+
+    // `--tokenizer hf` without `--tokenizer-file` must fail cleanly.
+    let err_out = Command::new(exe)
+        .arg(&doc_path)
+        .args(["--tokenizer", "hf"])
+        .output()
+        .expect("run cli hf missing file");
+    assert!(!err_out.status.success());
+    let stderr = String::from_utf8_lossy(&err_out.stderr);
+    assert!(
+        stderr.contains("--tokenizer-file"),
+        "unexpected stderr: {stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

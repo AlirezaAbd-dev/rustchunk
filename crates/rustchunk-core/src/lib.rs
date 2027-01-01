@@ -38,8 +38,8 @@ pub mod text;
 pub use html::HtmlSplitter;
 pub use json::JsonSplitter;
 pub use metadata::{
-    compute_chunk_hashes, diff_chunks, materialize_chunk_text, ChunkDiff, ChunkMeta, SymbolSpan,
-    NO_META,
+    compute_chunk_hashes, diff_chunks, hash_bytes, materialize_chunk_text, ChunkDiff, ChunkMeta,
+    SymbolSpan, NO_META,
 };
 
 #[non_exhaustive]
@@ -180,17 +180,29 @@ pub trait TokenSizer: Sync {
     fn prepare_prefix_offsets(&self, _input: &[u8]) -> Option<Vec<u32>> {
         None
     }
+
+    /// Optional single-pass preparation hook returning monotonic `(starts, ends)` byte offset
+    /// pairs for tokenizers that may strip whitespace or leave gaps between tokens (e.g.,
+    /// HuggingFace WordPiece/Whitespace models). Falls back to [`Self::prepare_prefix_offsets`].
+    #[inline]
+    fn prepare_prefix_spans(&self, _input: &[u8]) -> Option<(Vec<u32>, Vec<u32>)> {
+        None
+    }
 }
 
 /// Prepared per-document token sizer avoiding dynamic dispatch or repeated BPE re-encoding.
 pub enum PreparedSizer<'a> {
     Direct(&'a dyn TokenSizer),
     PrefixOffsets(Vec<u32>),
+    PrefixSpans(Vec<u32>, Vec<u32>),
 }
 
 impl<'a> PreparedSizer<'a> {
     #[inline]
     pub fn new(sizer: &'a dyn TokenSizer, input: &[u8]) -> Self {
+        if let Some((starts, ends)) = sizer.prepare_prefix_spans(input) {
+            return Self::PrefixSpans(starts, ends);
+        }
         match sizer.prepare_prefix_offsets(input) {
             Some(ends) => Self::PrefixOffsets(ends),
             None => Self::Direct(sizer),
@@ -218,6 +230,17 @@ impl<'a> PreparedSizer<'a> {
                     count += 1;
                 }
                 count.min(u16::MAX as usize) as u16
+            }
+            Self::PrefixSpans(starts, ends) => {
+                if ends.is_empty() {
+                    return 0;
+                }
+                debug_assert!(start <= u32::MAX as usize && end <= u32::MAX as usize);
+                let start_u32 = start as u32;
+                let end_u32 = end as u32;
+                let s = ends.partition_point(|&e| e <= start_u32);
+                let e = starts.partition_point(|&st| st < end_u32);
+                e.saturating_sub(s).min(u16::MAX as usize) as u16
             }
         }
     }

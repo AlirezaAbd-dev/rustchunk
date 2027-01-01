@@ -62,6 +62,8 @@ export interface ChunkOptions {
   minTokens?: number
   mode?: string
   tokenizer?: string
+  tokenizerPath?: string
+  tokenizerJson?: string | Buffer
   includeMetadata?: boolean
 }
 

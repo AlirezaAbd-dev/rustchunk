@@ -12,8 +12,9 @@ description = "Zero-copy Node.js / TypeScript napi-rs v3 bindings for rustchunk"
 crate-type = ["cdylib"]
 
 [features]
-default = ["bpe"]
+default = ["bpe", "hf-tokenizer"]
 bpe = ["rustchunk-token/bpe"]
+hf-tokenizer = ["rustchunk-token/hf-tokenizer"]
 
 [dependencies]
 napi = { version = "3", features = ["napi8", "async"] }

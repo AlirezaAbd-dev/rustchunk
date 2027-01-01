@@ -15,10 +15,12 @@ description = "Runtime-dispatched AVX2/NEON/SWAR token estimator and optional ca
 [features]
 default = []
 bpe = ["dep:tiktoken-rs"]
+hf-tokenizer = ["dep:tokenizers"]
 
 [dependencies]
 rustchunk-core = { version = "0.2.1", path = "../rustchunk-core" }
 tiktoken-rs = { version = "0.6", optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
 
 [dev-dependencies]
 criterion.workspace = true

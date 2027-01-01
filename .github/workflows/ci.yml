@@ -29,9 +29,9 @@ jobs:
       matrix:
         include:
           - toolchain: "1.81.0"
-            check_cmd: cargo check -p rustchunk-core --lib && cargo check -p rustchunk-token --all-features --lib
+            check_cmd: cargo check -p rustchunk-core --lib && cargo check -p rustchunk-token --features bpe --lib
           - toolchain: "1.90.0"
-            check_cmd: cargo check -p rustchunk-ast --all-features --lib && cargo check -p rustchunk-cli --all-features --bins
+            check_cmd: cargo check -p rustchunk-token --all-features --lib && cargo check -p rustchunk-ast --all-features --lib && cargo check -p rustchunk-cli --all-features --bins
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

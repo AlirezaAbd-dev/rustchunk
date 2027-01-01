@@ -498,6 +498,12 @@ pub fn compute_markdown_table_headers(input: &[u8], index: &ChunkIndex, meta: &m
     }
 }
 
+/// Computes a 64-bit `xxh3` hash for an arbitrary byte slice.
+#[inline]
+pub fn hash_bytes(bytes: &[u8]) -> u64 {
+    xxh3_64(bytes)
+}
+
 /// Computes 64-bit `xxh3` content hashes for every chunk span `[s, e)` in `index`.
 ///
 /// Can be invoked standalone when callers only need content hashes without line numbers

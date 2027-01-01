@@ -16,8 +16,9 @@ name = "rustchunk"
 path = "src/main.rs"
 
 [features]
-default = ["bpe"]
+default = ["bpe", "hf-tokenizer"]
 bpe = ["rustchunk-token/bpe"]
+hf-tokenizer = ["rustchunk-token/hf-tokenizer"]
 
 [dependencies]
 rustchunk-core = { version = "0.2.1", path = "../rustchunk-core" }

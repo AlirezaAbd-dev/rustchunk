@@ -78,4 +78,8 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
   const diff1: ChunkDiffResult = diffChunks(new BigUint64Array([1n, 2n]), new BigUint64Array([2n, 3n]));
   const diff2: ChunkDiffResult = diffChunks([1n, 2n], [2n, 3n]);
   console.log(diff1.added.length, diff2.removed.length);
+
+  const hfOpts1: ChunkOptions = { tokenizer: "hf", tokenizerPath: "./tokenizer.json" };
+  const hfOpts2: ChunkOptions = { tokenizerJson: Buffer.from("{}") };
+  console.log(hfOpts1.tokenizerPath, hfOpts2.tokenizerJson);
 }

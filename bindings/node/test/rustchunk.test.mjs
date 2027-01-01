@@ -522,3 +522,70 @@ test("markdown table headers, html, and json/openapi modes", async () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+const HF_WORDPIECE_JSON = JSON.stringify({
+  version: "1.0",
+  truncation: { max_length: 8, strategy: "LongestFirst", stride: 0, direction: "Right" },
+  padding: {
+    strategy: { Fixed: 16 },
+    direction: "Right",
+    pad_to_multiple_of: null,
+    pad_id: 0,
+    pad_type_id: 0,
+    pad_token: "[PAD]",
+  },
+  added_tokens: [
+    { id: 0, content: "[PAD]", single_word: false, lstrip: false, rstrip: false, normalized: false, special: true },
+    { id: 1, content: "[UNK]", single_word: false, lstrip: false, rstrip: false, normalized: false, special: true },
+  ],
+  normalizer: { type: "Lowercase" },
+  pre_tokenizer: { type: "Whitespace" },
+  post_processor: null,
+  decoder: null,
+  model: {
+    type: "WordPiece",
+    unk_token: "[UNK]",
+    continuing_subword_prefix: "##",
+    max_input_chars_per_word: 100,
+    vocab: { "[PAD]": 0, "[UNK]": 1, hello: 2, world: 3, rust: 4, chunk: 5, fast: 6 },
+  },
+});
+
+test("hf tokenizerPath and tokenizerJson strip truncation/padding and validate args", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "rustchunk-hf-node-"));
+  try {
+    const tokPath = path.join(tmpDir, "tokenizer.json");
+    await fs.writeFile(tokPath, HF_WORDPIECE_JSON, "utf8");
+    const doc = "hello world rust chunk fast ".repeat(25); // 125 tokens
+
+    const rPath = chunkOffsetsSync(doc, { maxTokens: 20, minTokens: 0, mode: "text", tokenizerPath: tokPath });
+    const rStr = chunkOffsetsSync(doc, { maxTokens: 20, minTokens: 0, mode: "text", tokenizerJson: HF_WORDPIECE_JSON });
+    const rBuf = chunkOffsetsSync(doc, {
+      maxTokens: 20,
+      minTokens: 0,
+      mode: "text",
+      tokenizer: "hf",
+      tokenizerJson: Buffer.from(HF_WORDPIECE_JSON, "utf8"),
+    });
+    assert.deepEqual(rPath.tokenLens, rStr.tokenLens);
+    assert.deepEqual(rPath.tokenLens, rBuf.tokenLens);
+    const total = Array.from(rPath.tokenLens).reduce((a, b) => a + b, 0);
+    assert.equal(total, 125);
+    assert.ok(rPath.starts.length >= 7);
+
+    const rAsync = await chunkOffsets(doc, { maxTokens: 20, minTokens: 0, mode: "text", tokenizerPath: tokPath });
+    assert.deepEqual(rAsync.tokenLens, rPath.tokenLens);
+
+    const docPath = path.join(tmpDir, "doc.txt");
+    await fs.writeFile(docPath, doc, "utf8");
+    const [ft] = await chunkFilesText([docPath], { maxTokens: 20, minTokens: 0, tokenizerPath: tokPath });
+    assert.equal(ft.chunks.length, rPath.starts.length);
+
+    assert.throws(() => chunkOffsetsSync(doc, { tokenizer: "hf" }));
+    assert.throws(() => chunkOffsetsSync(doc, { tokenizerPath: tokPath, tokenizerJson: HF_WORDPIECE_JSON }));
+    assert.throws(() => chunkOffsetsSync(doc, { tokenizer: "cl100k", tokenizerJson: HF_WORDPIECE_JSON }));
+    assert.throws(() => chunkOffsetsSync(doc, { tokenizerJson: "{bad json" }));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

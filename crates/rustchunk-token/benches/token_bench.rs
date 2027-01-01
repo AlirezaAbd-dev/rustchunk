@@ -68,5 +68,56 @@ fn bench_fast_simd_estimator(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(feature = "hf-tokenizer")]
+fn bench_hf_tokenizer(c: &mut Criterion) {
+    use rustchunk_core::text::TextSplitter;
+    use rustchunk_core::{ChunkConfig, ChunkIndex, PreparedSizer};
+    use rustchunk_token::HfTokenizerSizer;
+
+    let fixture = r###"{
+  "version": "1.0",
+  "truncation": null,
+  "padding": null,
+  "added_tokens": [{ "id": 0, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true }],
+  "normalizer": { "type": "Lowercase" },
+  "pre_tokenizer": { "type": "Whitespace" },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordPiece",
+    "unk_token": "[UNK]",
+    "continuing_subword_prefix": "##",
+    "max_input_chars_per_word": 100,
+    "vocab": { "[UNK]": 0, "hello": 1, "world": 2, "rust": 3, "chunk": 4, "fast": 5, "zero": 6, "copy": 7, "text": 8, "data": 9 }
+  }
+}"###;
+    let sizer = HfTokenizerSizer::from_bytes(fixture.as_bytes()).expect("hf fixture");
+    let doc = "hello world rust chunk fast zero copy text data\n\n".repeat(200);
+    let bytes = doc.as_bytes();
+    let cfg = ChunkConfig {
+        max_tokens: 64,
+        overlap_tokens: 0,
+        min_chunk_tokens: 0,
+    };
+    let splitter = TextSplitter::new(true, cfg);
+    let mut out = ChunkIndex::new();
+
+    let mut group = c.benchmark_group("hf_tokenizer");
+    group.throughput(Throughput::Bytes(bytes.len() as u64));
+    group.bench_function("prepare_and_split_wordpiece", |b| {
+        b.iter(|| {
+            let prep = PreparedSizer::new(&sizer, black_box(bytes));
+            out.clear();
+            rustchunk_core::chunk_bytes(black_box(bytes), &splitter, &sizer, &cfg, &mut out)
+                .unwrap();
+            black_box((prep.count_range(bytes, 0, bytes.len()), out.len()))
+        })
+    });
+    group.finish();
+}
+
+#[cfg(feature = "hf-tokenizer")]
+criterion_group!(benches, bench_fast_simd_estimator, bench_hf_tokenizer);
+#[cfg(not(feature = "hf-tokenizer"))]
 criterion_group!(benches, bench_fast_simd_estimator);
 criterion_main!(benches);

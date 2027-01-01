@@ -19,13 +19,14 @@ use rustchunk_token::FastSimdEstimator;
 
 /// Options controlling token budget, overlap, splitting mode, and tokenizer backend.
 #[napi(object)]
-#[derive(Clone, Debug, Default)]
 pub struct ChunkOptions {
     pub max_tokens: Option<u32>,
     pub overlap: Option<u32>,
     pub min_tokens: Option<u32>,
     pub mode: Option<String>,
     pub tokenizer: Option<String>,
+    pub tokenizer_path: Option<String>,
+    pub tokenizer_json: Option<Either<String, Buffer>>,
     pub include_metadata: Option<bool>,
 }
 
@@ -249,12 +250,81 @@ fn resolve_tokenizer(options: Option<&ChunkOptions>) -> Result<String> {
         .unwrap_or("heuristic")
         .to_ascii_lowercase();
     match tok.as_str() {
-        "heuristic" | "cl100k" | "o200k" => Ok(tok),
+        "heuristic" | "cl100k" | "o200k" | "hf" => Ok(tok),
         other => Err(Error::new(
             Status::InvalidArg,
-            format!("unsupported tokenizer: {other} (expected 'heuristic', 'cl100k', or 'o200k')"),
+            format!(
+                "unsupported tokenizer: {other} (expected 'heuristic', 'cl100k', 'o200k', or 'hf')"
+            ),
         )),
     }
+}
+
+fn extract_hf_options(
+    options: Option<&ChunkOptions>,
+    tokenizer: &str,
+) -> Result<(Option<String>, Option<Vec<u8>>)> {
+    let tokenizer_path = options.and_then(|o| o.tokenizer_path.clone());
+    let tokenizer_json = options.and_then(|o| {
+        o.tokenizer_json.as_ref().map(|v| match v {
+            Either::A(s) => s.as_bytes().to_vec(),
+            Either::B(buf) => buf.as_ref().to_vec(),
+        })
+    });
+    if tokenizer_path.is_some() && tokenizer_json.is_some() {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "cannot specify both tokenizerPath and tokenizerJson",
+        ));
+    }
+    if (tokenizer_path.is_some() || tokenizer_json.is_some())
+        && tokenizer != "hf"
+        && tokenizer != "heuristic"
+    {
+        return Err(Error::new(
+            Status::InvalidArg,
+            format!(
+                "tokenizer '{tokenizer}' cannot be combined with tokenizerPath or tokenizerJson"
+            ),
+        ));
+    }
+    if tokenizer == "hf" && tokenizer_path.is_none() && tokenizer_json.is_none() {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "tokenizer 'hf' requires tokenizerPath or tokenizerJson",
+        ));
+    }
+    Ok((tokenizer_path, tokenizer_json))
+}
+
+fn build_sizer_with_hf(
+    tokenizer: &str,
+    tokenizer_path: Option<&str>,
+    tokenizer_json: Option<&[u8]>,
+) -> Result<Box<dyn TokenSizer>> {
+    if tokenizer_path.is_some() || tokenizer_json.is_some() {
+        #[cfg(feature = "hf-tokenizer")]
+        {
+            return if let Some(path) = tokenizer_path {
+                rustchunk_token::hf::load_cached_hf_tokenizer_file(path)
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(|e| Error::new(Status::InvalidArg, e))
+            } else {
+                let bytes = tokenizer_json.expect("checked is_some");
+                rustchunk_token::hf::load_cached_hf_tokenizer_bytes(bytes)
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(|e| Error::new(Status::InvalidArg, e))
+            };
+        }
+        #[cfg(not(feature = "hf-tokenizer"))]
+        {
+            return Err(Error::new(
+                Status::InvalidArg,
+                "tokenizerPath/tokenizerJson requires building rustchunk-node with the 'hf-tokenizer' feature",
+            ));
+        }
+    }
+    build_sizer(tokenizer)
 }
 
 fn build_sizer(tokenizer: &str) -> Result<Box<dyn TokenSizer>> {
@@ -524,11 +594,12 @@ pub fn chunk_offsets_sync(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "markdown")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let (tok_path, tok_json) = extract_hf_options(options.as_ref(), &tokenizer)?;
     let include_metadata = options
         .as_ref()
         .and_then(|o| o.include_metadata)
         .unwrap_or(false);
-    let sizer = build_sizer(&tokenizer)?;
+    let sizer = build_sizer_with_hf(&tokenizer, tok_path.as_deref(), tok_json.as_deref())?;
     let bytes = input_as_bytes(&input);
     if include_metadata {
         let (idx, meta) = run_chunk_with_metadata(bytes, config, &mode, sizer.as_ref())?;
@@ -548,7 +619,8 @@ pub fn chunk_text_sync(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "markdown")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
-    let sizer = build_sizer(&tokenizer)?;
+    let (tok_path, tok_json) = extract_hf_options(options.as_ref(), &tokenizer)?;
+    let sizer = build_sizer_with_hf(&tokenizer, tok_path.as_deref(), tok_json.as_deref())?;
     let bytes = input_as_bytes(&input);
     let idx = run_chunk(bytes, config, &mode, sizer.as_ref())?;
     let table_meta = if idx.kinds.contains(&(ChunkKind::Table as u8)) {
@@ -585,6 +657,8 @@ pub struct ChunkOffsetsTask {
     config: ChunkConfig,
     mode: String,
     tokenizer: String,
+    tokenizer_path: Option<String>,
+    tokenizer_json: Option<Vec<u8>>,
     include_metadata: bool,
 }
 
@@ -593,7 +667,11 @@ impl Task for ChunkOffsetsTask {
     type JsValue = ChunkResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let sizer = build_sizer(&self.tokenizer)?;
+        let sizer = build_sizer_with_hf(
+            &self.tokenizer,
+            self.tokenizer_path.as_deref(),
+            self.tokenizer_json.as_deref(),
+        )?;
         if self.include_metadata {
             let (idx, meta) =
                 run_chunk_with_metadata(&self.bytes, self.config, &self.mode, sizer.as_ref())?;
@@ -621,6 +699,7 @@ pub fn chunk_offsets(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "markdown")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let (tokenizer_path, tokenizer_json) = extract_hf_options(options.as_ref(), &tokenizer)?;
     let include_metadata = options
         .as_ref()
         .and_then(|o| o.include_metadata)
@@ -633,6 +712,8 @@ pub fn chunk_offsets(
         config,
         mode,
         tokenizer,
+        tokenizer_path,
+        tokenizer_json,
         include_metadata,
     }))
 }
@@ -645,6 +726,8 @@ pub struct ChunkFilesTask {
     config: ChunkConfig,
     mode: String,
     tokenizer: String,
+    tokenizer_path: Option<String>,
+    tokenizer_json: Option<Vec<u8>>,
     include_metadata: bool,
 }
 
@@ -653,7 +736,11 @@ impl Task for ChunkFilesTask {
     type JsValue = Vec<FileChunkResult>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let sizer = build_sizer(&self.tokenizer)?;
+        let sizer = build_sizer_with_hf(
+            &self.tokenizer,
+            self.tokenizer_path.as_deref(),
+            self.tokenizer_json.as_deref(),
+        )?;
         let config = self.config;
         let mode = &self.mode;
 
@@ -725,6 +812,7 @@ pub fn chunk_files(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "auto")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let (tokenizer_path, tokenizer_json) = extract_hf_options(options.as_ref(), &tokenizer)?;
     let include_metadata = options
         .as_ref()
         .and_then(|o| o.include_metadata)
@@ -736,6 +824,8 @@ pub fn chunk_files(
         config,
         mode,
         tokenizer,
+        tokenizer_path,
+        tokenizer_json,
         include_metadata,
     }))
 }
@@ -745,6 +835,8 @@ pub struct ChunkFilesTextTask {
     config: ChunkConfig,
     mode: String,
     tokenizer: String,
+    tokenizer_path: Option<String>,
+    tokenizer_json: Option<Vec<u8>>,
     include_metadata: bool,
 }
 
@@ -753,7 +845,11 @@ impl Task for ChunkFilesTextTask {
     type JsValue = Vec<FileTextChunkResult>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let sizer = build_sizer(&self.tokenizer)?;
+        let sizer = build_sizer_with_hf(
+            &self.tokenizer,
+            self.tokenizer_path.as_deref(),
+            self.tokenizer_json.as_deref(),
+        )?;
         let config = self.config;
         let mode = &self.mode;
         let include_metadata = self.include_metadata;
@@ -875,6 +971,7 @@ pub fn chunk_files_text(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "auto")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let (tokenizer_path, tokenizer_json) = extract_hf_options(options.as_ref(), &tokenizer)?;
     let include_metadata = options
         .as_ref()
         .and_then(|o| o.include_metadata)
@@ -886,6 +983,8 @@ pub fn chunk_files_text(
         config,
         mode,
         tokenizer,
+        tokenizer_path,
+        tokenizer_json,
         include_metadata,
     }))
 }

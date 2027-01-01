@@ -39,6 +39,7 @@ enum Tokenizer {
     Heuristic,
     Cl100k,
     O200k,
+    Hf,
 }
 
 #[derive(Parser, Debug)]
@@ -72,14 +73,53 @@ struct Args {
     #[arg(long, value_enum, default_value_t = Tokenizer::Heuristic)]
     tokenizer: Tokenizer,
 
+    /// Path to a HuggingFace `tokenizer.json` file (auto-selects HF tokenizer if `--tokenizer` is omitted/heuristic).
+    #[arg(long)]
+    tokenizer_file: Option<PathBuf>,
+
     /// Emit opt-in structural metadata (line_start, line_end, symbol, parent_symbol, heading_path).
     #[arg(long, default_value_t = false)]
     metadata: bool,
 }
 
-fn build_sizer(tokenizer: Tokenizer) -> io::Result<Box<dyn TokenSizer>> {
+fn build_sizer(
+    tokenizer: Tokenizer,
+    tokenizer_file: Option<&Path>,
+) -> io::Result<Box<dyn TokenSizer>> {
+    if let Some(path) = tokenizer_file {
+        if matches!(tokenizer, Tokenizer::Cl100k | Tokenizer::O200k) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--tokenizer-file cannot be combined with --tokenizer cl100k or o200k",
+            ));
+        }
+        #[cfg(feature = "hf-tokenizer")]
+        {
+            return rustchunk_token::hf::load_cached_hf_tokenizer_file(path)
+                .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                .map_err(|e| {
+                    io::Error::other(format!(
+                        "failed to load HF tokenizer {}: {e}",
+                        path.display()
+                    ))
+                });
+        }
+        #[cfg(not(feature = "hf-tokenizer"))]
+        {
+            let _ = path;
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "--tokenizer-file requires compiling rustchunk-cli with --features hf-tokenizer",
+            ));
+        }
+    }
+
     match tokenizer {
         Tokenizer::Heuristic => Ok(Box::new(FastSimdEstimator::new())),
+        Tokenizer::Hf => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--tokenizer hf requires --tokenizer-file <PATH>",
+        )),
         Tokenizer::Cl100k => {
             #[cfg(feature = "bpe")]
             {
@@ -215,7 +255,7 @@ fn main() -> io::Result<()> {
 
     let files = collect_files(&args.paths);
     let keep_indices = !matches!(args.format, OutputFormat::Stats);
-    let sizer = build_sizer(args.tokenizer)?;
+    let sizer = build_sizer(args.tokenizer, args.tokenizer_file.as_deref())?;
 
     let t0 = Instant::now();
     type CliFileEntry = (PathBuf, usize, usize, Option<ChunkIndex>, Option<ChunkMeta>);

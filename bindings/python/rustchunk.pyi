@@ -1,7 +1,7 @@
 from collections.abc import Buffer, Sequence
 from typing import Literal
 
-TokenizerKind = Literal["heuristic", "cl100k", "o200k"]
+TokenizerKind = Literal["heuristic", "cl100k", "o200k", "hf"]
 ChunkMode = Literal[
     "text",
     "markdown",
@@ -81,6 +81,8 @@ def chunk_offsets(
     mode: ChunkMode = "markdown",
     tokenizer: TokenizerKind = "heuristic",
     include_metadata: bool = False,
+    tokenizer_path: str | None = None,
+    tokenizer_json: str | bytes | None = None,
 ) -> ChunkResult:
     """Return a zero-copy `ChunkResult` exposing `starts`, `ends`, `token_lens`, and `kinds`."""
     ...
@@ -92,6 +94,8 @@ def chunk_text(
     min_tokens: int = 32,
     mode: ChunkMode = "markdown",
     tokenizer: TokenizerKind = "heuristic",
+    tokenizer_path: str | None = None,
+    tokenizer_json: str | bytes | None = None,
 ) -> list[str]:
     """Drop-in API returning chunked substrings."""
     ...
@@ -103,6 +107,8 @@ def chunk_text_bytes(
     min_tokens: int = 32,
     mode: ChunkMode = "markdown",
     tokenizer: TokenizerKind = "heuristic",
+    tokenizer_path: str | None = None,
+    tokenizer_json: str | bytes | None = None,
 ) -> list[bytes]:
     """Fast API returning chunked UTF-8 `bytes` slices without Python str decoding."""
     ...
@@ -114,6 +120,8 @@ def chunk_files(
     min_tokens: int = 32,
     tokenizer: TokenizerKind = "heuristic",
     include_metadata: bool = False,
+    tokenizer_path: str | None = None,
+    tokenizer_json: str | bytes | None = None,
 ) -> list[FileChunkResult]:
     """Batch-first parallel file chunking returning per-file `FileChunkResult` objects."""
     ...

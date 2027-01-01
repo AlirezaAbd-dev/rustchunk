@@ -415,3 +415,67 @@ def test_markdown_table_headers_html_and_json_modes(tmp_path: Path) -> None:
     assert all(k == 5 for k in memoryview(files[0].chunks.kinds))
     assert all(k == 6 for k in memoryview(files[1].chunks.kinds))
 
+
+_HF_WORDPIECE_JSON = """{
+  "version": "1.0",
+  "truncation": { "max_length": 8, "strategy": "LongestFirst", "stride": 0, "direction": "Right" },
+  "padding": { "strategy": { "Fixed": 16 }, "direction": "Right", "pad_to_multiple_of": null, "pad_id": 0, "pad_type_id": 0, "pad_token": "[PAD]" },
+  "added_tokens": [
+    { "id": 0, "content": "[PAD]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true },
+    { "id": 1, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true }
+  ],
+  "normalizer": { "type": "Lowercase" },
+  "pre_tokenizer": { "type": "Whitespace" },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordPiece",
+    "unk_token": "[UNK]",
+    "continuing_subword_prefix": "##",
+    "max_input_chars_per_word": 100,
+    "vocab": { "[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "rust": 4, "chunk": 5, "fast": 6 }
+  }
+}"""
+
+
+def test_hf_tokenizer_path_json_stripping_and_validation(tmp_path: Path) -> None:
+    tok_path = tmp_path / "tokenizer.json"
+    tok_path.write_text(_HF_WORDPIECE_JSON, encoding="utf-8")
+    doc = ("hello world rust chunk fast " * 25).encode("utf-8")  # 125 tokens
+
+    res_path = rustchunk.chunk_offsets(
+        doc, max_tokens=20, min_tokens=0, mode="text", tokenizer_path=str(tok_path)
+    )
+    res_str = rustchunk.chunk_offsets(
+        doc, max_tokens=20, min_tokens=0, mode="text", tokenizer_json=_HF_WORDPIECE_JSON
+    )
+    res_bytes = rustchunk.chunk_offsets(
+        doc, max_tokens=20, min_tokens=0, mode="text", tokenizer_json=_HF_WORDPIECE_JSON.encode("utf-8")
+    )
+    assert list(memoryview(res_path.token_lens)) == list(memoryview(res_str.token_lens))
+    assert list(memoryview(res_path.token_lens)) == list(memoryview(res_bytes.token_lens))
+    assert sum(memoryview(res_path.token_lens)) == 125
+    assert len(res_path) >= 7
+
+    # Repeated call hits cache and matches chunk_text / chunk_files.
+    chunks = rustchunk.chunk_text(
+        doc.decode("utf-8"), max_tokens=20, min_tokens=0, mode="text", tokenizer="hf", tokenizer_path=str(tok_path)
+    )
+    assert len(chunks) == len(res_path)
+    doc_file = tmp_path / "doc.txt"
+    doc_file.write_bytes(doc)
+    files = rustchunk.chunk_files([str(doc_file)], max_tokens=20, min_tokens=0, tokenizer_path=str(tok_path))
+    assert sum(memoryview(files[0].chunks.token_lens)) == 125
+
+    # Validation errors.
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer="hf")
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer_path=str(tok_path), tokenizer_json=_HF_WORDPIECE_JSON)
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer="cl100k", tokenizer_json=_HF_WORDPIECE_JSON)
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer_json="{invalid")
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer_path=str(tmp_path / "missing.json"))
+

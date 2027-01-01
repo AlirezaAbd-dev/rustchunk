@@ -4,7 +4,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::{PyBufferError, PyValueError};
+use pyo3::exceptions::{PyBufferError, PyTypeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString};
@@ -488,6 +488,68 @@ fn validate_config(max_tokens: u16, overlap: u16, min_tokens: u16) -> PyResult<C
     })
 }
 
+fn extract_tokenizer_json_bytes(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<u8>>> {
+    let Some(val) = obj else {
+        return Ok(None);
+    };
+    if val.is_none() {
+        return Ok(None);
+    }
+    if let Ok(s) = val.extract::<String>() {
+        return Ok(Some(s.into_bytes()));
+    }
+    if let Ok(b) = val.extract::<Vec<u8>>() {
+        return Ok(Some(b));
+    }
+    Err(PyTypeError::new_err(
+        "tokenizer_json must be str, bytes, or None",
+    ))
+}
+
+fn build_sizer_with_hf(
+    tokenizer: &str,
+    tokenizer_path: Option<&str>,
+    tokenizer_json: Option<&[u8]>,
+) -> PyResult<Box<dyn TokenSizer>> {
+    if tokenizer_path.is_some() && tokenizer_json.is_some() {
+        return Err(PyValueError::new_err(
+            "cannot specify both tokenizer_path and tokenizer_json",
+        ));
+    }
+    if tokenizer_path.is_some() || tokenizer_json.is_some() {
+        if tokenizer != "hf" && tokenizer != "heuristic" {
+            return Err(PyValueError::new_err(format!(
+                "tokenizer='{tokenizer}' cannot be combined with tokenizer_path or tokenizer_json"
+            )));
+        }
+        #[cfg(feature = "hf-tokenizer")]
+        {
+            return if let Some(path) = tokenizer_path {
+                rustchunk_token::hf::load_cached_hf_tokenizer_file(path)
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(PyValueError::new_err)
+            } else {
+                let bytes = tokenizer_json.expect("checked is_some");
+                rustchunk_token::hf::load_cached_hf_tokenizer_bytes(bytes)
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(PyValueError::new_err)
+            };
+        }
+        #[cfg(not(feature = "hf-tokenizer"))]
+        {
+            return Err(PyValueError::new_err(
+                "tokenizer_path/tokenizer_json requires building rustchunk with the 'hf-tokenizer' feature",
+            ));
+        }
+    }
+    if tokenizer == "hf" {
+        return Err(PyValueError::new_err(
+            "tokenizer='hf' requires tokenizer_path or tokenizer_json",
+        ));
+    }
+    build_sizer(tokenizer)
+}
+
 fn build_sizer(tokenizer: &str) -> PyResult<Box<dyn TokenSizer>> {
     match tokenizer {
         "heuristic" => Ok(Box::new(FastSimdEstimator::new())),
@@ -520,7 +582,7 @@ fn build_sizer(tokenizer: &str) -> PyResult<Box<dyn TokenSizer>> {
             }
         }
         other => Err(PyValueError::new_err(format!(
-            "unsupported tokenizer: {other} (expected 'heuristic', 'cl100k', or 'o200k')"
+            "unsupported tokenizer: {other} (expected 'heuristic', 'cl100k', 'o200k', or 'hf')"
         ))),
     }
 }
@@ -613,7 +675,8 @@ fn run_chunk_with_metadata(
 /// When `include_metadata=True`, also populates `line_starts`, `line_ends`, `symbols`,
 /// `parent_symbols`, and `heading_paths`.
 #[pyfunction]
-#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic", include_metadata=false))]
+#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic", include_metadata=false, tokenizer_path=None, tokenizer_json=None))]
+#[allow(clippy::too_many_arguments)]
 fn chunk_offsets(
     py: Python<'_>,
     data: &[u8],
@@ -623,9 +686,12 @@ fn chunk_offsets(
     mode: &str,
     tokenizer: &str,
     include_metadata: bool,
+    tokenizer_path: Option<&str>,
+    tokenizer_json: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<ChunkResult> {
     let cfg = validate_config(max_tokens, overlap, min_tokens)?;
-    let sizer = build_sizer(tokenizer)?;
+    let tok_bytes = extract_tokenizer_json_bytes(tokenizer_json)?;
+    let sizer = build_sizer_with_hf(tokenizer, tokenizer_path, tok_bytes.as_deref())?;
     if include_metadata {
         let (idx, meta) =
             py.allow_threads(|| run_chunk_with_metadata(data, cfg, mode, sizer.as_ref()))?;
@@ -639,7 +705,8 @@ fn chunk_offsets(
 /// Drop-in compatibility API returning Python strings for each chunk.
 /// Constructs the Python list directly via `PyList_New` + `PyList_SET_ITEM`.
 #[pyfunction]
-#[pyo3(signature = (text, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic"))]
+#[pyo3(signature = (text, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic", tokenizer_path=None, tokenizer_json=None))]
+#[allow(clippy::too_many_arguments)]
 fn chunk_text<'py>(
     py: Python<'py>,
     text: &str,
@@ -648,9 +715,12 @@ fn chunk_text<'py>(
     min_tokens: u16,
     mode: &str,
     tokenizer: &str,
+    tokenizer_path: Option<&str>,
+    tokenizer_json: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cfg = validate_config(max_tokens, overlap, min_tokens)?;
-    let sizer = build_sizer(tokenizer)?;
+    let tok_bytes = extract_tokenizer_json_bytes(tokenizer_json)?;
+    let sizer = build_sizer_with_hf(tokenizer, tokenizer_path, tok_bytes.as_deref())?;
     let bytes = text.as_bytes();
     let idx = py.allow_threads(|| run_chunk(bytes, cfg, mode, sizer.as_ref()))?;
     if mode == "markdown" && idx.kinds.contains(&(ChunkKind::Table as u8)) {
@@ -676,7 +746,8 @@ fn chunk_text<'py>(
 
 /// Fast chunking API returning Python `bytes` objects for each chunk (avoids UTF-8 -> UCS-2/4 decoding).
 #[pyfunction]
-#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic"))]
+#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic", tokenizer_path=None, tokenizer_json=None))]
+#[allow(clippy::too_many_arguments)]
 fn chunk_text_bytes<'py>(
     py: Python<'py>,
     data: &[u8],
@@ -685,9 +756,12 @@ fn chunk_text_bytes<'py>(
     min_tokens: u16,
     mode: &str,
     tokenizer: &str,
+    tokenizer_path: Option<&str>,
+    tokenizer_json: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cfg = validate_config(max_tokens, overlap, min_tokens)?;
-    let sizer = build_sizer(tokenizer)?;
+    let tok_bytes = extract_tokenizer_json_bytes(tokenizer_json)?;
+    let sizer = build_sizer_with_hf(tokenizer, tokenizer_path, tok_bytes.as_deref())?;
     let idx = py.allow_threads(|| run_chunk(data, cfg, mode, sizer.as_ref()))?;
     build_py_bytes_list(py, data, &idx)
 }
@@ -696,7 +770,8 @@ fn chunk_text_bytes<'py>(
 /// Returns a `FileChunkResult` per input path containing zero-copy chunk offsets.
 /// When `include_metadata=True`, also populates line numbers, heading breadcrumbs, and AST symbols.
 #[pyfunction]
-#[pyo3(signature = (paths, max_tokens=512, overlap=0, min_tokens=32, tokenizer="heuristic", include_metadata=false))]
+#[pyo3(signature = (paths, max_tokens=512, overlap=0, min_tokens=32, tokenizer="heuristic", include_metadata=false, tokenizer_path=None, tokenizer_json=None))]
+#[allow(clippy::too_many_arguments)]
 fn chunk_files(
     py: Python<'_>,
     paths: Vec<String>,
@@ -705,9 +780,12 @@ fn chunk_files(
     min_tokens: u16,
     tokenizer: &str,
     include_metadata: bool,
+    tokenizer_path: Option<&str>,
+    tokenizer_json: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Vec<FileChunkResult>> {
     let cfg = validate_config(max_tokens, overlap, min_tokens)?;
-    let sizer = build_sizer(tokenizer)?;
+    let tok_bytes = extract_tokenizer_json_bytes(tokenizer_json)?;
+    let sizer = build_sizer_with_hf(tokenizer, tokenizer_path, tok_bytes.as_deref())?;
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
 
     if include_metadata {
