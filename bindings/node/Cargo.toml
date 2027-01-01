@@ -1,0 +1,33 @@
+[package]
+name = "rustchunk-node"
+version = "0.2.1"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AlirezaAbd-dev/rustchunk"
+homepage = "https://github.com/AlirezaAbd-dev/rustchunk"
+description = "Zero-copy Node.js / TypeScript napi-rs v3 bindings for rustchunk"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["bpe"]
+bpe = ["rustchunk-token/bpe"]
+
+[dependencies]
+napi = { version = "3", features = ["napi8", "async"] }
+napi-derive = "3"
+rayon = "1"
+rustchunk-core = { path = "../../crates/rustchunk-core" }
+rustchunk-token = { path = "../../crates/rustchunk-token" }
+rustchunk-ast = { path = "../../crates/rustchunk-ast" }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
