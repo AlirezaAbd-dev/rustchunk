@@ -27,7 +27,7 @@ jobs:
             target: x86_64
             manylinux: musllinux_1_2
             args: ""
-          - os: macos-13
+          - os: macos-latest
             target: x86_64
             args: ""
           - os: macos-latest
