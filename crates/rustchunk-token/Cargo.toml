@@ -8,6 +8,8 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+readme = "../../README.md"
+documentation = "https://docs.rs/rustchunk-token"
 description = "Runtime-dispatched AVX2/NEON/SWAR token estimator and optional cached tiktoken BPE sizer"
 
 [features]
@@ -15,7 +17,7 @@ default = []
 bpe = ["dep:tiktoken-rs"]
 
 [dependencies]
-rustchunk-core = { version = "0.1.0", path = "../rustchunk-core" }
+rustchunk-core = { version = "0.1.1", path = "../rustchunk-core" }
 tiktoken-rs = { version = "0.6", optional = true }
 
 [dev-dependencies]

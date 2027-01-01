@@ -8,6 +8,7 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+readme = "../../README.md"
 description = "Command-line interface for rustchunk supporting heuristic and exact BPE tokenization"
 
 [[bin]]
@@ -19,9 +20,9 @@ default = ["bpe"]
 bpe = ["rustchunk-token/bpe"]
 
 [dependencies]
-rustchunk-core = { version = "0.1.0", path = "../rustchunk-core" }
-rustchunk-token = { version = "0.1.0", path = "../rustchunk-token" }
-rustchunk-ast = { version = "0.1.0", path = "../rustchunk-ast" }
+rustchunk-core = { version = "0.1.1", path = "../rustchunk-core" }
+rustchunk-token = { version = "0.1.1", path = "../rustchunk-token" }
+rustchunk-ast = { version = "0.1.1", path = "../rustchunk-ast" }
 clap.workspace = true
 walkdir.workspace = true
 rayon.workspace = true

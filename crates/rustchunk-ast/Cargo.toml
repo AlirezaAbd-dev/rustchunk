@@ -8,6 +8,8 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+readme = "../../README.md"
+documentation = "https://docs.rs/rustchunk-ast"
 description = "Zero-copy tree-sitter AST code chunker for Python, TypeScript, TSX, Rust, and Go"
 
 [features]
@@ -18,7 +20,7 @@ lang-rust = ["dep:tree-sitter-rust"]
 lang-go = ["dep:tree-sitter-go"]
 
 [dependencies]
-rustchunk-core = { version = "0.1.0", path = "../rustchunk-core" }
+rustchunk-core = { version = "0.1.1", path = "../rustchunk-core" }
 tree-sitter = "0.24"
 tree-sitter-python = { version = "0.23", optional = true }
 tree-sitter-typescript = { version = "0.23", optional = true }

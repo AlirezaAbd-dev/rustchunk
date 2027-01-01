@@ -8,6 +8,8 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+readme = "../../README.md"
+documentation = "https://docs.rs/rustchunk-core"
 description = "Zero-copy SoA text and Markdown chunking core with SIMD memchr scanning and hybrid I/O"
 
 [dependencies]
