@@ -31,7 +31,3 @@ Issues = "https://github.com/AlirezaAbd-dev/fastchunk/issues"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
-include = [
-    { path = "fastchunk.pyi", format = "wheel" },
-    { path = "py.typed", format = "wheel" },
-]

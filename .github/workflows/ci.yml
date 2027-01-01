@@ -82,6 +82,8 @@ jobs:
           with zipfile.ZipFile(wheels[0]) as zf:
               names = zf.namelist()
           print("Wheel contents:", names)
-          assert any(n.endswith("fastchunk.pyi") or n.endswith("__init__.pyi") for n in names), f"missing .pyi stub in {names}"
-          assert any(n.endswith("py.typed") for n in names), f"missing py.typed in {names}"
+          assert "fastchunk/__init__.pyi" in names, f"missing fastchunk/__init__.pyi in {names}"
+          assert "fastchunk/py.typed" in names, f"missing fastchunk/py.typed in {names}"
+          assert "py.typed" not in names, f"bare root py.typed pollutes site-packages: {names}"
+          assert "fastchunk.pyi" not in names, f"bare root fastchunk.pyi pollutes site-packages: {names}"
           EOF
