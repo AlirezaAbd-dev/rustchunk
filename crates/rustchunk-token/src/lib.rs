@@ -1,3 +1,21 @@
+//! Token sizing backends for `rustchunk`.
+//!
+//! - [`FastSimdEstimator`]: runtime-dispatched AVX2 (`x86_64`), NEON (`aarch64`), and
+//!   branchless 64-bit SWAR heuristic estimator with scalar parity.
+//! - `bpe::ExactBpeSizer` (behind the `bpe` feature): `OnceLock`-cached `cl100k_base`
+//!   and `o200k_base` tokenizers with single-pass [`rustchunk_core::PreparedSizer`] support.
+//!
+//! # Example
+//!
+//! ```
+//! use rustchunk_core::TokenSizer;
+//! use rustchunk_token::FastSimdEstimator;
+//!
+//! let est = FastSimdEstimator::new();
+//! assert_eq!(est.count_tokens(b""), 0);
+//! assert!(est.count_tokens(b"hello world") >= 2);
+//! ```
+
 use rustchunk_core::TokenSizer;
 
 /// Ultra-fast zero-allocation token estimator operating directly on raw UTF-8 bytes.

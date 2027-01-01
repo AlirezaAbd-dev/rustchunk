@@ -1,7 +1,30 @@
 # rustchunk
 
+[![CI](https://github.com/AlirezaAbd-dev/rustchunk/actions/workflows/ci.yml/badge.svg)](https://github.com/AlirezaAbd-dev/rustchunk/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/rustchunk.svg)](https://pypi.org/project/rustchunk/)
+[![crates.io](https://img.shields.io/crates/v/rustchunk-core.svg)](https://crates.io/crates/rustchunk-core)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+
 Structure-aware, token-budgeted text, Markdown, and AST code chunker written in Rust.
 Zero-copy Python Buffer Protocol bindings (`abi3-py311`), runtime-dispatched AVX2/NEON/SWAR token estimation, and optional cached `cl100k_base` / `o200k_base` BPE sizing.
+
+## What is `rustchunk`?
+
+When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes, or AI coding tools, large documents and repositories must be split into token-sized chunks before embedding or sending to an LLM. Naive character splitting breaks mid-sentence, corrupts multibyte UTF-8 scripts (like Persian, Arabic, CJK, or emoji), cuts inside fenced code blocks or functions, and bottlenecks on Python regex overhead.
+
+`rustchunk` solves this in Rust while feeling native in Python:
+- **Structure-aware:** Keeps Markdown headings, fenced code blocks (```` ``` ```` / `~~~`), and source-code AST nodes (`Python`, `TypeScript`, `TSX`, `Rust`, `Go`) intact. Other languages and all UTF-8 human languages work cleanly via the SIMD `TextSplitter`.
+- **Zero-copy & cache-dense:** Returns byte-offset SoA arrays (`starts`, `ends`, `token_lens`, `kinds`) exposed directly to `memoryview` / `numpy.asarray` with zero string copies.
+- **Accurate token budgets:** Ships a ~7 GiB/s branchless AVX2/NEON/SWAR heuristic estimator and optional single-pass exact `tiktoken` (`cl100k_base` / `o200k_base`) sizing.
+
+## Documentation
+
+| Guide | Contents |
+| :--- | :--- |
+| [**Python Guide**](docs/python.md) | `pip install rustchunk`, API comparison, full parameter & class reference, `ChunkKind` codes, RAG recipe, error handling |
+| [**CLI Guide**](docs/cli.md) | `cargo install rustchunk-cli`, prebuilt binaries, flags, `stats` / `offsets` / `jsonl` schemas, `jq` pipelines |
+| [**Rust Crates Guide**](docs/rust.md) | Crate layout, feature flags, `chunk_bytes`, `chunk_files_parallel`, `ExactBpeSizer`, custom `TokenSizer` |
+| [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, hybrid I/O, `memmem` sharding, SIMD/SWAR math, `PreparedSizer`, PEP 3118 lifetime model |
 
 ## Benchmarks
 
@@ -79,6 +102,7 @@ files = rustchunk.chunk_files(["README.md", "crates/rustchunk-core/src/lib.rs"])
 ### CLI
 
 ```bash
+cargo install rustchunk-cli
 rustchunk ./repo --mode auto --tokenizer heuristic --format jsonl
 rustchunk ./docs --mode markdown --tokenizer cl100k --max-tokens 512 --overlap 64 --format stats
 ```
@@ -95,14 +119,6 @@ let sizer = FastSimdEstimator::new();
 let mut out = ChunkIndex::new();
 chunk_bytes(b"# Hello\n\nWorld.\n", &splitter, &sizer, &cfg, &mut out)?;
 ```
-
-## Architecture
-
-- **SoA Layout (`ChunkIndex`)**: Stores `starts: Vec<u32>`, `ends: Vec<u32>`, `token_lens: Vec<u16>`, `kinds: Vec<u8>` so span merging scans 32 `u16` token lengths per 64-byte cache line with reusable per-worker buffers.
-- **Hybrid I/O (`rustchunk-core/src/io.rs`)**: Reads files `<= 64 KiB` into a per-thread reusable buffer; uses `mmap` + `madvise` (`MADV_SEQUENTIAL`, `MADV_WILLNEED`) for larger files; skips `mmap` for empty files.
-- **Fence-Aware SIMD Sharding (`rustchunk-core/src/parallel.rs`)**: Uses `memchr::memmem` to locate Markdown fence ranges, splits large buffers only at safe span boundaries, and executes `merge_spans` once sequentially for exact parallel == sequential equivalence.
-- **Single-Pass BPE Sizing (`PreparedSizer`)**: `FastSimdEstimator` uses runtime-dispatched AVX2/NEON/SWAR with zero allocation; `ExactBpeSizer` caches `CoreBPE` behind `OnceLock` and builds a prefix-offset index for $O(\log T)$ range queries.
-- **Zero-Copy Python Views (`bindings/python`)**: Exposes read-only PEP 3118 `BufferView` objects tied to `Arc<ChunkIndex>` under `abi3-py311`, plus direct `PyList_New` + `PyList_SetItem` materialization.
 
 ## Build, Test & Benchmark
 

@@ -1,3 +1,30 @@
+//! Zero-copy `tree-sitter` AST code chunker for Python, TypeScript, TSX, Rust, and Go.
+//!
+//! Reuses per-language thread-local `tree_sitter::Parser` slots, emits byte offsets
+//! only, falls back to [`rustchunk_core::text::TextSplitter`] when input exceeds
+//! [`DEFAULT_MAX_AST_BYTES`] (2 MiB), and leverages [`rustchunk_core::PreparedSizer`]
+//! for single-pass exact BPE range queries.
+//!
+//! # Example
+//!
+//! ```
+//! use rustchunk_ast::{AstLanguage, AstSplitter};
+//! use rustchunk_core::{ChunkConfig, ChunkIndex, Splitter, TokenSizer};
+//!
+//! struct ByteDiv4;
+//! impl TokenSizer for ByteDiv4 {
+//!     fn count_tokens(&self, slice: &[u8]) -> u16 {
+//!         slice.len().div_ceil(4).min(u16::MAX as usize) as u16
+//!     }
+//! }
+//!
+//! let code = b"fn alpha() -> i32 { 1 }\n\nfn beta() -> i32 { 2 }\n";
+//! let splitter = AstSplitter::new(AstLanguage::Rust, ChunkConfig::default());
+//! let mut out = ChunkIndex::new();
+//! splitter.split_into(code, &ByteDiv4, &mut out);
+//! assert_eq!(out.len(), 2);
+//! ```
+
 use std::cell::RefCell;
 
 use rustchunk_core::text::TextSplitter;

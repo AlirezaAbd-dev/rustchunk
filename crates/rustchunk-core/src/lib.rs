@@ -1,3 +1,32 @@
+//! Zero-copy, Structure-of-Arrays (SoA) text and Markdown chunking engine.
+//!
+//! `rustchunk-core` provides:
+//! - [`ChunkIndex`]: cache-dense SoA span storage (`starts`, `ends`, `token_lens`, `kinds`)
+//! - [`text::TextSplitter`]: zero-regex `memchr`-based Markdown and plain-text splitter
+//! - [`merge::merge_spans`]: L1-cache-friendly span packer with overlap and tail merging
+//! - [`io`]: hybrid ingestion (buffered `<= 64 KiB`, `mmap` + `madvise` `> 64 KiB`)
+//! - [`parallel`]: file-level Rayon parallelism and fence-aware intra-file sharding
+//! - [`PreparedSizer`]: optional single-pass prefix-offset token query helper
+//!
+//! # Example
+//!
+//! ```
+//! use rustchunk_core::{chunk_bytes, text::TextSplitter, ChunkConfig, ChunkIndex, TokenSizer};
+//!
+//! struct ByteDiv4;
+//! impl TokenSizer for ByteDiv4 {
+//!     fn count_tokens(&self, slice: &[u8]) -> u16 {
+//!         slice.len().div_ceil(4).min(u16::MAX as usize) as u16
+//!     }
+//! }
+//!
+//! let cfg = ChunkConfig::default();
+//! let splitter = TextSplitter::new(true, cfg);
+//! let mut out = ChunkIndex::new();
+//! chunk_bytes(b"# Hello\n\nWorld.\n", &splitter, &ByteDiv4, &cfg, &mut out).unwrap();
+//! assert!(!out.is_empty());
+//! ```
+
 pub mod io;
 pub mod merge;
 pub mod parallel;
