@@ -191,12 +191,12 @@ def test_all_tokenizers(tokenizer: str) -> None:
 def test_chunk_files_small_and_large_match_chunk_offsets(tmp_path: Path) -> None:
     small_file = tmp_path / "small.md"
     small_text = MD_SAMPLE * 5
-    small_file.write_text(small_text, encoding="utf-8")
+    small_file.write_bytes(small_text.encode("utf-8"))
     assert small_file.stat().st_size < 64 * 1024
 
     large_file = tmp_path / "large.md"
     large_text = MD_SAMPLE * 400
-    large_file.write_text(large_text, encoding="utf-8")
+    large_file.write_bytes(large_text.encode("utf-8"))
     assert large_file.stat().st_size > 64 * 1024
 
     results = rustchunk.chunk_files(
