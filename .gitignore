@@ -1,4 +1,6 @@
 /target
+/bindings/python/target
+.pytest_cache/
 *.so
 *.pyd
 *.dylib

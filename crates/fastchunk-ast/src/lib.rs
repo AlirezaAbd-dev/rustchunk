@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, Splitter, TokenSizer};
+use fastchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, PreparedSizer, Splitter, TokenSizer};
 use tree_sitter::{Language, Parser, TreeCursor};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,17 @@ impl AstLanguage {
         }
     }
 
+    #[inline]
+    fn slot_index(self) -> usize {
+        match self {
+            Self::Python => 0,
+            Self::TypeScript => 1,
+            Self::Tsx => 2,
+            Self::Rust => 3,
+            Self::Go => 4,
+        }
+    }
+
     pub fn ts_language(self) -> Option<Language> {
         match self {
             #[cfg(feature = "lang-python")]
@@ -44,7 +55,9 @@ impl AstLanguage {
 }
 
 thread_local! {
-    static TLS_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+    static TLS_PARSERS: RefCell<[Option<Parser>; 5]> = const {
+        RefCell::new([None, None, None, None, None])
+    };
 }
 
 /// Default maximum input size parsed with `tree-sitter` before falling back to `TextSplitter`.
@@ -80,6 +93,7 @@ impl AstSplitter {
         &self,
         cursor: &mut TreeCursor<'_>,
         input: &[u8],
+        prepared: &PreparedSizer<'_>,
         sizer: &dyn TokenSizer,
         out: &mut ChunkIndex,
     ) {
@@ -91,7 +105,7 @@ impl AstSplitter {
         }
 
         let max_tok = self.config.max_tokens.max(1);
-        let tokens = sizer.count_tokens(&input[start..end]);
+        let tokens = prepared.count_range(input, start, end);
 
         if tokens <= max_tok {
             debug_assert!(start <= u32::MAX as usize && end <= u32::MAX as usize);
@@ -102,7 +116,7 @@ impl AstSplitter {
         // Node exceeds token budget: recurse into children if any.
         if cursor.goto_first_child() {
             loop {
-                self.emit_node(cursor, input, sizer, out);
+                self.emit_node(cursor, input, prepared, sizer, out);
                 if !cursor.goto_next_sibling() {
                     break;
                 }
@@ -135,11 +149,19 @@ impl Splitter for AstSplitter {
             return;
         };
 
-        let parsed = TLS_PARSER.with(|cell| {
-            let mut parser = cell.borrow_mut();
-            if parser.set_language(&ts_lang).is_err() {
-                return None;
-            }
+        let slot = self.lang.slot_index();
+        let parsed = TLS_PARSERS.with(|cell| {
+            let mut parsers = cell.borrow_mut();
+            let parser = match parsers[slot].as_mut() {
+                Some(p) => p,
+                None => {
+                    let mut p = Parser::new();
+                    if p.set_language(&ts_lang).is_err() {
+                        return None;
+                    }
+                    parsers[slot].insert(p)
+                }
+            };
             parser.parse(input, None)
         });
 
@@ -148,15 +170,18 @@ impl Splitter for AstSplitter {
             return;
         };
 
+        let prepared = PreparedSizer::new(sizer, input);
         let mut cursor = tree.walk();
         if cursor.goto_first_child() {
             loop {
-                self.emit_node(&mut cursor, input, sizer, out);
+                self.emit_node(&mut cursor, input, &prepared, sizer, out);
                 if !cursor.goto_next_sibling() {
                     break;
                 }
             }
         }
+        drop(cursor);
+        drop(tree);
     }
 }
 

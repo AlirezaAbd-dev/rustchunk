@@ -1,0 +1,50 @@
+use std::io::Write;
+use std::process::Command;
+
+#[test]
+fn cli_runs_all_tokenizers_and_formats() {
+    let exe = env!("CARGO_BIN_EXE_fastchunk");
+    let unique = format!(
+        "fastchunk_cli_test_{}_{}.md",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let tmp_path = std::env::temp_dir().join(unique);
+    {
+        let mut f = std::fs::File::create(&tmp_path).expect("create temp file");
+        f.write_all(b"# Title\n\nHello world! \xd8\xb3\xd9\x84\xd8\xa7\xd9\x85.\n")
+            .expect("write temp file");
+    }
+
+    #[cfg(feature = "bpe")]
+    let tokenizers = ["heuristic", "cl100k", "o200k"];
+    #[cfg(not(feature = "bpe"))]
+    let tokenizers = ["heuristic"];
+
+    for tok in tokenizers {
+        for fmt in ["stats", "offsets", "jsonl"] {
+            let output = Command::new(exe)
+                .arg(&tmp_path)
+                .args(["--tokenizer", tok, "--format", fmt])
+                .output()
+                .expect("run fastchunk cli");
+            assert!(
+                output.status.success(),
+                "cli failed for tokenizer={tok} format={fmt}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).expect("valid utf8 stdout");
+            assert!(!stdout.trim().is_empty(), "empty stdout for {tok}/{fmt}");
+            if fmt == "jsonl" {
+                for line in stdout.lines() {
+                    assert!(line.starts_with('{') && line.ends_with('}'));
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(&tmp_path);
+}

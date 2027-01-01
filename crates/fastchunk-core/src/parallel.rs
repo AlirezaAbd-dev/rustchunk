@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use memchr::memchr;
+use memchr::{memchr, memmem, memrchr};
 use rayon::prelude::*;
 
 use crate::io::{load_file, ReusableBuffer, MMAP_THRESHOLD};
@@ -120,51 +120,11 @@ pub fn chunk_slice_parallel_with_threshold(
     }
 
     let block_size = len.div_ceil(num_shards);
-    let mut bounds = Vec::with_capacity(num_shards + 1);
-    bounds.push(0usize);
-
-    let mut next_target = block_size;
-    let mut cursor = 0usize;
-    let mut in_fence: Option<u8> = None;
-
-    while cursor < len && next_target < len {
-        let line_end = match memchr(b'\n', &input[cursor..]) {
-            Some(rel) => cursor + rel + 1,
-            None => len,
-        };
-        let line = &input[cursor..line_end];
-        let line_no_nl = if line.ends_with(b"\n") {
-            &line[..line.len() - 1]
-        } else {
-            line
-        };
-
-        let mut is_safe_end = false;
-        if let Some(fence_ch) = in_fence {
-            if TextSplitter::fence_marker(line_no_nl) == Some(fence_ch) {
-                in_fence = None;
-                is_safe_end = true;
-            }
-        } else if splitter.markdown {
-            if let Some(fence_ch) = TextSplitter::fence_marker(line_no_nl) {
-                in_fence = Some(fence_ch);
-            } else if TextSplitter::is_heading(line_no_nl)
-                || TextSplitter::is_blank_line(line_no_nl)
-            {
-                is_safe_end = true;
-            }
-        } else if TextSplitter::is_blank_line(line_no_nl) {
-            is_safe_end = true;
-        }
-
-        if is_safe_end && line_end >= next_target && line_end < len {
-            bounds.push(line_end);
-            next_target = line_end.saturating_add(block_size);
-        }
-
-        cursor = line_end;
-    }
-    bounds.push(len);
+    let bounds = if splitter.markdown {
+        discover_markdown_bounds(input, block_size, num_shards)
+    } else {
+        discover_plain_bounds(input, block_size, num_shards)
+    };
 
     if bounds.len() <= 2 {
         let mut raw = ChunkIndex::new();
@@ -195,6 +155,148 @@ pub fn chunk_slice_parallel_with_threshold(
 
     merge_spans(&combined_raw, config, out);
     Ok(())
+}
+
+/// Discovers line-aligned blank-line cut points by scanning locally from each target offset.
+fn discover_plain_bounds(input: &[u8], block_size: usize, num_shards: usize) -> Vec<usize> {
+    let len = input.len();
+    let mut bounds = Vec::with_capacity(num_shards + 1);
+    bounds.push(0usize);
+
+    let mut next_target = block_size;
+    while next_target < len {
+        let mut cursor = memrchr(b'\n', &input[..next_target]).map_or(0, |i| i + 1);
+        let mut found = false;
+        while cursor < len {
+            let line_end = match memchr(b'\n', &input[cursor..]) {
+                Some(rel) => cursor + rel + 1,
+                None => len,
+            };
+            let line = &input[cursor..line_end];
+            let line_no_nl = line.strip_suffix(b"\n").unwrap_or(line);
+            if TextSplitter::is_blank_line(line_no_nl) && line_end >= next_target && line_end < len
+            {
+                bounds.push(line_end);
+                next_target = line_end.saturating_add(block_size);
+                found = true;
+                break;
+            }
+            cursor = line_end;
+        }
+        if !found {
+            break;
+        }
+    }
+
+    bounds.push(len);
+    bounds
+}
+
+/// Uses SIMD `memmem` to locate only candidate fence marker lines (```` ``` ```` and `~~~`),
+/// pairs them into non-overlapping `[open_start, close_end)` byte ranges, and binary-searches
+/// those ranges at each shard target before scanning locally to the next safe Markdown boundary.
+fn discover_markdown_bounds(input: &[u8], block_size: usize, num_shards: usize) -> Vec<usize> {
+    let len = input.len();
+    let mut events: Vec<(usize, usize, u8)> = Vec::new();
+
+    for (needle, ch) in [(b"```".as_slice(), b'`'), (b"~~~".as_slice(), b'~')] {
+        for pos in memmem::find_iter(input, needle) {
+            let line_start = memrchr(b'\n', &input[..pos]).map_or(0, |i| i + 1);
+            // Match `TextSplitter::fence_marker`: only leading spaces/tabs before the marker.
+            if !input[line_start..pos]
+                .iter()
+                .all(|&b| b == b' ' || b == b'\t')
+            {
+                continue;
+            }
+            let line_end = match memchr(b'\n', &input[pos..]) {
+                Some(rel) => pos + rel + 1,
+                None => len,
+            };
+            events.push((line_start, line_end, ch));
+        }
+    }
+
+    events.sort_unstable_by_key(|&(start, _, _)| start);
+    events.dedup_by_key(|e| e.0);
+
+    let mut fence_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut open_fence: Option<(usize, u8)> = None;
+    for (line_start, line_end, ch) in events {
+        match open_fence {
+            None => open_fence = Some((line_start, ch)),
+            Some((open_start, open_ch)) => {
+                if ch == open_ch {
+                    fence_ranges.push((open_start, line_end));
+                    open_fence = None;
+                }
+            }
+        }
+    }
+    if let Some((open_start, _)) = open_fence {
+        fence_ranges.push((open_start, len));
+    }
+
+    let mut bounds = Vec::with_capacity(num_shards + 1);
+    bounds.push(0usize);
+
+    let mut next_target = block_size;
+    while next_target < len {
+        let line_start = memrchr(b'\n', &input[..next_target]).map_or(0, |i| i + 1);
+        let mut fi = fence_ranges.partition_point(|&(_, end)| end <= line_start);
+
+        if fi < fence_ranges.len() && line_start >= fence_ranges[fi].0 {
+            let close_end = fence_ranges[fi].1;
+            if close_end < len {
+                bounds.push(close_end);
+                next_target = close_end.saturating_add(block_size);
+                continue;
+            }
+            break;
+        }
+
+        let mut cursor = line_start;
+        let mut found = false;
+        while cursor < len {
+            if fi < fence_ranges.len() && cursor == fence_ranges[fi].0 {
+                let close_end = fence_ranges[fi].1;
+                if close_end < len {
+                    bounds.push(close_end);
+                    next_target = close_end.saturating_add(block_size);
+                    found = true;
+                }
+                break;
+            }
+            while fi < fence_ranges.len() && fence_ranges[fi].1 <= cursor {
+                fi += 1;
+            }
+
+            let line_end = match memchr(b'\n', &input[cursor..]) {
+                Some(rel) => cursor + rel + 1,
+                None => len,
+            };
+            let line = &input[cursor..line_end];
+            let line_no_nl = line.strip_suffix(b"\n").unwrap_or(line);
+
+            if (TextSplitter::is_heading(line_no_nl) || TextSplitter::is_blank_line(line_no_nl))
+                && line_end >= next_target
+                && line_end < len
+            {
+                bounds.push(line_end);
+                next_target = line_end.saturating_add(block_size);
+                found = true;
+                break;
+            }
+            cursor = line_end;
+        }
+
+        if !found {
+            break;
+        }
+    }
+
+    bounds.push(len);
+    bounds
 }
 
 #[cfg(test)]

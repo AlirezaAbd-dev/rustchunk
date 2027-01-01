@@ -1,11 +1,45 @@
+from collections.abc import Buffer
+from typing import Literal
+
+TokenizerKind = Literal["heuristic", "cl100k", "o200k"]
+ChunkMode = Literal["text", "markdown", "python", "py", "ts", "typescript", "tsx", "rust", "rs", "go"]
+
+class BufferView(Buffer):
+    """Read-only 1D contiguous Buffer Protocol view over a ChunkIndex SoA column."""
+    def __len__(self) -> int: ...
+
+class ChunkResult:
+    """Zero-copy chunk index exposing read-only Buffer Protocol views."""
+    @property
+    def starts(self) -> BufferView: ...
+    @property
+    def ends(self) -> BufferView: ...
+    @property
+    def token_lens(self) -> BufferView: ...
+    @property
+    def kinds(self) -> BufferView: ...
+    def __len__(self) -> int: ...
+    def extract_texts(self, data: bytes) -> list[str]: ...
+    def extract_bytes(self, data: bytes) -> list[bytes]: ...
+
+class FileChunkResult:
+    """Per-file chunking result returned by `chunk_files`."""
+    @property
+    def path(self) -> str: ...
+    @property
+    def bytes(self) -> int: ...
+    @property
+    def chunks(self) -> ChunkResult: ...
+
 def chunk_offsets(
     data: bytes,
     max_tokens: int = 512,
     overlap: int = 0,
     min_tokens: int = 32,
-    mode: str = "markdown",
-) -> tuple[bytes, bytes]:
-    """Return packed little-endian uint32 (starts, ends) byte buffers without allocating Python strings."""
+    mode: ChunkMode = "markdown",
+    tokenizer: TokenizerKind = "heuristic",
+) -> ChunkResult:
+    """Return a zero-copy `ChunkResult` exposing `starts`, `ends`, `token_lens`, and `kinds`."""
     ...
 
 def chunk_text(
@@ -13,9 +47,21 @@ def chunk_text(
     max_tokens: int = 512,
     overlap: int = 0,
     min_tokens: int = 32,
-    mode: str = "markdown",
+    mode: ChunkMode = "markdown",
+    tokenizer: TokenizerKind = "heuristic",
 ) -> list[str]:
     """Drop-in API returning chunked substrings."""
+    ...
+
+def chunk_text_bytes(
+    data: bytes,
+    max_tokens: int = 512,
+    overlap: int = 0,
+    min_tokens: int = 32,
+    mode: ChunkMode = "markdown",
+    tokenizer: TokenizerKind = "heuristic",
+) -> list[bytes]:
+    """Fast API returning chunked UTF-8 `bytes` slices without Python str decoding."""
     ...
 
 def chunk_files(
@@ -23,6 +69,7 @@ def chunk_files(
     max_tokens: int = 512,
     overlap: int = 0,
     min_tokens: int = 32,
-) -> list[tuple[int, int]]:
-    """Batch-first parallel file chunking returning (bytes, chunks) per file with GIL released."""
+    tokenizer: TokenizerKind = "heuristic",
+) -> list[FileChunkResult]:
+    """Batch-first parallel file chunking returning per-file `FileChunkResult` objects."""
     ...

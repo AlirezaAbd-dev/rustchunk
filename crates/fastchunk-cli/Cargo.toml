@@ -8,6 +8,10 @@ license.workspace = true
 name = "fastchunk"
 path = "src/main.rs"
 
+[features]
+default = ["bpe"]
+bpe = ["fastchunk-token/bpe"]
+
 [dependencies]
 fastchunk-core = { path = "../fastchunk-core" }
 fastchunk-token = { path = "../fastchunk-token" }

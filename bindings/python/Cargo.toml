@@ -8,8 +8,12 @@ license = "MIT OR Apache-2.0"
 name = "fastchunk"
 crate-type = ["cdylib"]
 
+[features]
+default = ["bpe"]
+bpe = ["fastchunk-token/bpe"]
+
 [dependencies]
-pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"] }
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
 fastchunk-core = { path = "../../crates/fastchunk-core" }
 fastchunk-token = { path = "../../crates/fastchunk-token" }
 fastchunk-ast = { path = "../../crates/fastchunk-ast" }

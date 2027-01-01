@@ -1,6 +1,8 @@
 use memchr::memchr;
 
-use crate::{floor_utf8_boundary, ChunkConfig, ChunkIndex, ChunkKind, Splitter, TokenSizer};
+use crate::{
+    floor_utf8_boundary, ChunkConfig, ChunkIndex, ChunkKind, PreparedSizer, Splitter, TokenSizer,
+};
 
 /// Zero-regex Markdown / Plain-Text splitter using SIMD `memchr` newline scanning.
 pub struct TextSplitter {
@@ -55,14 +57,14 @@ impl TextSplitter {
         start: usize,
         end: usize,
         kind: ChunkKind,
-        sizer: &dyn TokenSizer,
+        prepared: &PreparedSizer<'_>,
         out: &mut ChunkIndex,
     ) {
         if start >= end {
             return;
         }
         let max_tok = self.config.max_tokens.max(1);
-        let tokens = sizer.count_tokens(&input[start..end]);
+        let tokens = prepared.count_range(input, start, end);
         if tokens <= max_tok {
             debug_assert!(start <= u32::MAX as usize && end <= u32::MAX as usize);
             out.push(start as u32, end as u32, tokens, kind);
@@ -70,7 +72,7 @@ impl TextSplitter {
         }
 
         // Oversized atomic span: split on '\n', then ASCII space, then UTF-8 boundary.
-        self.split_oversized(input, start, end, kind, sizer, out);
+        self.split_oversized(input, start, end, kind, prepared, out);
     }
 
     fn split_oversized(
@@ -79,13 +81,13 @@ impl TextSplitter {
         mut pos: usize,
         end: usize,
         kind: ChunkKind,
-        sizer: &dyn TokenSizer,
+        prepared: &PreparedSizer<'_>,
         out: &mut ChunkIndex,
     ) {
         let max_tok = self.config.max_tokens.max(1);
         while pos < end {
             let remaining = &input[pos..end];
-            let rem_tokens = sizer.count_tokens(remaining);
+            let rem_tokens = prepared.count_range(input, pos, end);
             if rem_tokens <= max_tok {
                 debug_assert!(pos <= u32::MAX as usize && end <= u32::MAX as usize);
                 out.push(pos as u32, end as u32, rem_tokens, kind);
@@ -98,7 +100,7 @@ impl TextSplitter {
             let mut cut = (pos + est_bytes).min(end);
 
             // Shrink if estimate is still over budget.
-            let mut tok = sizer.count_tokens(&input[pos..floor_utf8_boundary(input, cut)]);
+            let mut tok = prepared.count_range(input, pos, floor_utf8_boundary(input, cut));
             while tok > max_tok && cut > pos + 1 {
                 let len = cut - pos;
                 cut = pos + (len * 3 / 4).max(1);
@@ -107,7 +109,7 @@ impl TextSplitter {
                     cut = pos + 1;
                     break;
                 }
-                tok = sizer.count_tokens(&input[pos..cut]);
+                tok = prepared.count_range(input, pos, cut);
             }
 
             // Prefer splitting on newline, then space, within [pos, cut].
@@ -139,7 +141,7 @@ impl TextSplitter {
                 best_cut
             };
 
-            let final_tok = sizer.count_tokens(&input[pos..final_end]);
+            let final_tok = prepared.count_range(input, pos, final_end);
             debug_assert!(pos <= u32::MAX as usize && final_end <= u32::MAX as usize);
             out.push(pos as u32, final_end as u32, final_tok, kind);
             pos = final_end;
@@ -165,6 +167,7 @@ impl Splitter for TextSplitter {
             return;
         }
 
+        let prepared = PreparedSizer::new(sizer, input);
         let len = input.len();
         let mut cursor = 0usize;
         let mut span_start: Option<usize> = None;
@@ -186,7 +189,7 @@ impl Splitter for TextSplitter {
             if let Some(fence_ch) = in_fence {
                 if Self::fence_marker(line_no_nl) == Some(fence_ch) {
                     let s = span_start.take().unwrap_or(cursor);
-                    self.push_span(input, s, line_end, ChunkKind::CodeBlock, sizer, out);
+                    self.push_span(input, s, line_end, ChunkKind::CodeBlock, &prepared, out);
                     in_fence = None;
                 }
                 cursor = line_end;
@@ -196,7 +199,7 @@ impl Splitter for TextSplitter {
             if self.markdown {
                 if let Some(fence_ch) = Self::fence_marker(line_no_nl) {
                     if let Some(s) = span_start.take() {
-                        self.push_span(input, s, cursor, span_kind, sizer, out);
+                        self.push_span(input, s, cursor, span_kind, &prepared, out);
                     }
                     span_start = Some(cursor);
                     span_kind = ChunkKind::CodeBlock;
@@ -207,9 +210,9 @@ impl Splitter for TextSplitter {
 
                 if Self::is_heading(line_no_nl) {
                     if let Some(s) = span_start.take() {
-                        self.push_span(input, s, cursor, span_kind, sizer, out);
+                        self.push_span(input, s, cursor, span_kind, &prepared, out);
                     }
-                    self.push_span(input, cursor, line_end, ChunkKind::Heading, sizer, out);
+                    self.push_span(input, cursor, line_end, ChunkKind::Heading, &prepared, out);
                     span_kind = ChunkKind::Plain;
                     cursor = line_end;
                     continue;
@@ -218,7 +221,7 @@ impl Splitter for TextSplitter {
 
             if Self::is_blank_line(line_no_nl) {
                 if let Some(s) = span_start.take() {
-                    self.push_span(input, s, cursor, span_kind, sizer, out);
+                    self.push_span(input, s, cursor, span_kind, &prepared, out);
                 }
                 span_kind = ChunkKind::Plain;
             } else if span_start.is_none() {
@@ -235,7 +238,7 @@ impl Splitter for TextSplitter {
             } else {
                 span_kind
             };
-            self.push_span(input, s, len, kind, sizer, out);
+            self.push_span(input, s, len, kind, &prepared, out);
         }
     }
 }

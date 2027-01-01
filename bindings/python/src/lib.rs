@@ -1,51 +1,412 @@
+use std::ffi::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::Arc;
 
 use fastchunk_ast::{AstLanguage, AstSplitter};
+use fastchunk_core::io::IoError;
 use fastchunk_core::merge::merge_spans;
 use fastchunk_core::parallel::{chunk_files_parallel, chunk_large_slice_parallel};
 use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, ChunkIndex, Splitter};
+use fastchunk_core::{ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
 use fastchunk_token::FastSimdEstimator;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyBufferError, PyValueError};
+use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyList, PyString};
 
-fn run_chunk(bytes: &[u8], config: ChunkConfig, mode: &str) -> PyResult<ChunkIndex> {
-    fastchunk_core::validate_input_len(bytes.len())
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let sizer = FastSimdEstimator::new();
+#[derive(Copy, Clone, Debug)]
+enum ArrayKind {
+    Starts,
+    Ends,
+    TokenLens,
+    Kinds,
+}
+
+impl ArrayKind {
+    #[inline]
+    fn itemsize(self) -> isize {
+        match self {
+            Self::Starts | Self::Ends => std::mem::size_of::<u32>() as isize,
+            Self::TokenLens => std::mem::size_of::<u16>() as isize,
+            Self::Kinds => std::mem::size_of::<u8>() as isize,
+        }
+    }
+
+    #[inline]
+    fn format_cstr(self) -> *const c_char {
+        match self {
+            Self::Starts | Self::Ends => b"I\0".as_ptr() as *const c_char,
+            Self::TokenLens => b"H\0".as_ptr() as *const c_char,
+            Self::Kinds => b"B\0".as_ptr() as *const c_char,
+        }
+    }
+
+    #[inline]
+    fn ptr_and_len(self, index: &ChunkIndex) -> (*mut c_void, usize) {
+        match self {
+            Self::Starts => (index.starts.as_ptr() as *mut c_void, index.starts.len()),
+            Self::Ends => (index.ends.as_ptr() as *mut c_void, index.ends.len()),
+            Self::TokenLens => (
+                index.token_lens.as_ptr() as *mut c_void,
+                index.token_lens.len(),
+            ),
+            Self::Kinds => (index.kinds.as_ptr() as *mut c_void, index.kinds.len()),
+        }
+    }
+}
+
+/// Zero-copy read-only Python Buffer Protocol view over a single SoA column of `ChunkIndex`.
+#[pyclass(frozen)]
+pub struct BufferView {
+    index: Arc<ChunkIndex>,
+    kind: ArrayKind,
+    // Heap-boxed so shape & strides pointers stay valid for the lifetime of this object.
+    shape_strides: Box<[isize; 2]>,
+}
+
+impl BufferView {
+    fn new(index: Arc<ChunkIndex>, kind: ArrayKind) -> Self {
+        let (_, count) = kind.ptr_and_len(&index);
+        let itemsize = kind.itemsize();
+        Self {
+            index,
+            kind,
+            shape_strides: Box::new([count as isize, itemsize]),
+        }
+    }
+}
+
+#[pymethods]
+impl BufferView {
+    fn __len__(&self) -> usize {
+        self.kind.ptr_and_len(&self.index).1
+    }
+
+    /// Exports a read-only 1D contiguous buffer view following PEP 3118 / Stable ABI (abi3-py311).
+    ///
+    /// # Safety
+    /// `view` must be a valid, non-null pointer to an uninitialized `ffi::Py_buffer` supplied by
+    /// CPython's buffer protocol machinery.
+    unsafe fn __getbuffer__(
+        slf: PyRef<'_, Self>,
+        view: *mut ffi::Py_buffer,
+        flags: c_int,
+    ) -> PyResult<()> {
+        if view.is_null() {
+            return Err(PyBufferError::new_err("null Py_buffer pointer"));
+        }
+        if (flags & ffi::PyBUF_WRITABLE) != 0 {
+            return Err(PyBufferError::new_err("buffer is read-only"));
+        }
+
+        let (buf_ptr, count) = slf.kind.ptr_and_len(&slf.index);
+        let itemsize = slf.kind.itemsize();
+        let byte_len = (count as isize) * itemsize;
+
+        // SAFETY: `view` was verified non-null above. `slf.index` is held alive by `view.obj`
+        // (whose refcount is incremented below), and `slf.shape_strides` is heap-boxed inside
+        // `slf` so both pointers remain valid until `__releasebuffer__` / `Py_DECREF(view.obj)`.
+        unsafe {
+            (*view).buf = buf_ptr;
+            (*view).len = byte_len;
+            (*view).itemsize = itemsize;
+            (*view).readonly = 1;
+            (*view).ndim = 1;
+            (*view).format = if (flags & ffi::PyBUF_FORMAT) != 0 {
+                slf.kind.format_cstr() as *mut c_char
+            } else {
+                ptr::null_mut()
+            };
+            (*view).shape = &slf.shape_strides[0] as *const isize as *mut isize;
+            (*view).strides = &slf.shape_strides[1] as *const isize as *mut isize;
+            (*view).suboffsets = ptr::null_mut();
+            (*view).internal = ptr::null_mut();
+            (*view).obj = slf.as_ptr();
+            ffi::Py_INCREF((*view).obj);
+        }
+
+        Ok(())
+    }
+
+    /// Releases a previously exported buffer view.
+    ///
+    /// # Safety
+    /// CPython balances `__getbuffer__` with `__releasebuffer__` and decrefs `view.obj` after
+    /// this method returns; no extra heap allocation is owned by `internal`.
+    unsafe fn __releasebuffer__(&self, _view: *mut ffi::Py_buffer) {}
+}
+
+/// Zero-copy chunk index exposing read-only `starts`, `ends`, `token_lens`, and `kinds` buffers.
+#[pyclass(frozen)]
+pub struct ChunkResult {
+    index: Arc<ChunkIndex>,
+}
+
+impl ChunkResult {
+    fn from_index(index: ChunkIndex) -> Self {
+        Self {
+            index: Arc::new(index),
+        }
+    }
+}
+
+/// Builds a Python `list[str]` directly via `PyList_New` + `PyList_SET_ITEM`,
+/// avoiding intermediate Rust `String` or `Vec` allocations.
+fn build_py_str_list<'py>(
+    py: Python<'py>,
+    text: &str,
+    idx: &ChunkIndex,
+) -> PyResult<Bound<'py, PyList>> {
+    let n = idx.len();
+    // SAFETY: `PyList_New` returns a newly allocated owned list reference or null on OOM.
+    // Every slot `0..n` is initialized via `PyList_SET_ITEM`, which steals the new reference
+    // returned by `PyString::new(...).into_ptr()`.
+    unsafe {
+        let list_ptr = ffi::PyList_New(n as isize);
+        if list_ptr.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        for i in 0..n {
+            let s = idx.starts[i] as usize;
+            let e = idx.ends[i] as usize;
+            let item = PyString::new(py, &text[s..e]);
+            ffi::PyList_SetItem(list_ptr, i as isize, item.into_ptr());
+        }
+        Ok(Bound::from_owned_ptr(py, list_ptr).downcast_into_unchecked::<PyList>())
+    }
+}
+
+/// Builds a Python `list[bytes]` directly via `PyList_New` + `PyList_SET_ITEM`,
+/// avoiding UTF-8 -> UCS-2/UCS-4 decoding and intermediate Rust allocations.
+fn build_py_bytes_list<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    idx: &ChunkIndex,
+) -> PyResult<Bound<'py, PyList>> {
+    let n = idx.len();
+    // SAFETY: `PyList_New` returns a newly allocated owned list reference or null on OOM.
+    // Every slot `0..n` is initialized via `PyList_SET_ITEM`, which steals the new reference
+    // returned by `PyBytes::new(...).into_ptr()`.
+    unsafe {
+        let list_ptr = ffi::PyList_New(n as isize);
+        if list_ptr.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        for i in 0..n {
+            let s = idx.starts[i] as usize;
+            let e = idx.ends[i] as usize;
+            let item = PyBytes::new(py, &data[s..e]);
+            ffi::PyList_SetItem(list_ptr, i as isize, item.into_ptr());
+        }
+        Ok(Bound::from_owned_ptr(py, list_ptr).downcast_into_unchecked::<PyList>())
+    }
+}
+
+/// Materializes chunk substrings directly from the original UTF-8 byte buffer
+/// into a Python list without intermediate Rust `String` allocations.
+#[pymethods]
+impl ChunkResult {
+    #[getter]
+    fn starts(&self) -> BufferView {
+        BufferView::new(Arc::clone(&self.index), ArrayKind::Starts)
+    }
+
+    #[getter]
+    fn ends(&self) -> BufferView {
+        BufferView::new(Arc::clone(&self.index), ArrayKind::Ends)
+    }
+
+    #[getter]
+    fn token_lens(&self) -> BufferView {
+        BufferView::new(Arc::clone(&self.index), ArrayKind::TokenLens)
+    }
+
+    #[getter]
+    fn kinds(&self) -> BufferView {
+        BufferView::new(Arc::clone(&self.index), ArrayKind::Kinds)
+    }
+
+    fn __len__(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Materializes chunk substrings directly from the original UTF-8 byte buffer
+    /// into a Python list without intermediate Rust `String` allocations.
+    fn extract_texts<'py>(
+        &self,
+        py: Python<'py>,
+        data: &[u8],
+    ) -> PyResult<Bound<'py, PyList>> {
+        let len = data.len();
+        let n = self.index.len();
+        for i in 0..n {
+            let s = self.index.starts[i] as usize;
+            let e = self.index.ends[i] as usize;
+            if s > e || e > len {
+                return Err(PyValueError::new_err(format!(
+                    "chunk offset {s}..{e} out of bounds for buffer of length {len}"
+                )));
+            }
+            std::str::from_utf8(&data[s..e])
+                .map_err(|err| PyValueError::new_err(format!("invalid UTF-8 slice: {err}")))?;
+        }
+        // SAFETY: Every slice `s..e` was just bounds- and UTF-8-validated above.
+        unsafe {
+            let list_ptr = ffi::PyList_New(n as isize);
+            if list_ptr.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            for i in 0..n {
+                let s = self.index.starts[i] as usize;
+                let e = self.index.ends[i] as usize;
+                let text = std::str::from_utf8_unchecked(&data[s..e]);
+                let item = PyString::new(py, text);
+                ffi::PyList_SetItem(list_ptr, i as isize, item.into_ptr());
+            }
+            Ok(Bound::from_owned_ptr(py, list_ptr).downcast_into_unchecked::<PyList>())
+        }
+    }
+
+    /// Materializes chunk byte slices directly into a Python `list[bytes]` without UTF-8 decoding.
+    fn extract_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        data: &[u8],
+    ) -> PyResult<Bound<'py, PyList>> {
+        let len = data.len();
+        for i in 0..self.index.len() {
+            let s = self.index.starts[i] as usize;
+            let e = self.index.ends[i] as usize;
+            if s > e || e > len {
+                return Err(PyValueError::new_err(format!(
+                    "chunk offset {s}..{e} out of bounds for buffer of length {len}"
+                )));
+            }
+        }
+        build_py_bytes_list(py, data, &self.index)
+    }
+}
+
+/// Per-file result returned by `chunk_files`.
+#[pyclass(frozen)]
+pub struct FileChunkResult {
+    #[pyo3(get)]
+    path: String,
+    #[pyo3(get)]
+    bytes: usize,
+    index: Arc<ChunkIndex>,
+}
+
+#[pymethods]
+impl FileChunkResult {
+    #[getter]
+    fn chunks(&self) -> ChunkResult {
+        ChunkResult {
+            index: Arc::clone(&self.index),
+        }
+    }
+}
+
+fn validate_config(max_tokens: u16, overlap: u16, min_tokens: u16) -> PyResult<ChunkConfig> {
+    if max_tokens == 0 {
+        return Err(PyValueError::new_err("max_tokens must be >= 1"));
+    }
+    if overlap >= max_tokens {
+        return Err(PyValueError::new_err(format!(
+            "overlap ({overlap}) must be strictly less than max_tokens ({max_tokens})"
+        )));
+    }
+    Ok(ChunkConfig {
+        max_tokens,
+        overlap_tokens: overlap,
+        min_chunk_tokens: min_tokens,
+    })
+}
+
+fn build_sizer(tokenizer: &str) -> PyResult<Box<dyn TokenSizer>> {
+    match tokenizer {
+        "heuristic" => Ok(Box::new(FastSimdEstimator::new())),
+        "cl100k" => {
+            #[cfg(feature = "bpe")]
+            {
+                fastchunk_token::bpe::ExactBpeSizer::cl100k()
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(PyValueError::new_err)
+            }
+            #[cfg(not(feature = "bpe"))]
+            {
+                Err(PyValueError::new_err(
+                    "tokenizer 'cl100k' requires building fastchunk with the 'bpe' feature",
+                ))
+            }
+        }
+        "o200k" => {
+            #[cfg(feature = "bpe")]
+            {
+                fastchunk_token::bpe::ExactBpeSizer::o200k()
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(PyValueError::new_err)
+            }
+            #[cfg(not(feature = "bpe"))]
+            {
+                Err(PyValueError::new_err(
+                    "tokenizer 'o200k' requires building fastchunk with the 'bpe' feature",
+                ))
+            }
+        }
+        other => Err(PyValueError::new_err(format!(
+            "unsupported tokenizer: {other} (expected 'heuristic', 'cl100k', or 'o200k')"
+        ))),
+    }
+}
+
+fn map_chunk_error(err: ChunkError) -> PyErr {
+    match err {
+        ChunkError::Io(IoError::Io(io_err)) => PyErr::from(io_err),
+        ChunkError::InputTooLarge { .. } => PyValueError::new_err(err.to_string()),
+    }
+}
+
+fn run_chunk(
+    bytes: &[u8],
+    config: ChunkConfig,
+    mode: &str,
+    sizer: &dyn TokenSizer,
+) -> PyResult<ChunkIndex> {
+    fastchunk_core::validate_input_len(bytes.len()).map_err(map_chunk_error)?;
     let mut raw = ChunkIndex::new();
     let mut merged = ChunkIndex::new();
 
     match mode {
         "text" => {
             let sp = TextSplitter::new(false, config);
-            chunk_large_slice_parallel(bytes, &sp, &sizer, &config, &mut merged)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            chunk_large_slice_parallel(bytes, &sp, sizer, &config, &mut merged)
+                .map_err(map_chunk_error)?;
         }
         "markdown" => {
             let sp = TextSplitter::new(true, config);
-            chunk_large_slice_parallel(bytes, &sp, &sizer, &config, &mut merged)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            chunk_large_slice_parallel(bytes, &sp, sizer, &config, &mut merged)
+                .map_err(map_chunk_error)?;
         }
         "python" | "py" => {
-            AstSplitter::new(AstLanguage::Python, config).split_into(bytes, &sizer, &mut raw);
+            AstSplitter::new(AstLanguage::Python, config).split_into(bytes, sizer, &mut raw);
             merge_spans(&raw, &config, &mut merged);
         }
         "ts" | "typescript" => {
-            AstSplitter::new(AstLanguage::TypeScript, config).split_into(bytes, &sizer, &mut raw);
+            AstSplitter::new(AstLanguage::TypeScript, config).split_into(bytes, sizer, &mut raw);
             merge_spans(&raw, &config, &mut merged);
         }
         "tsx" => {
-            AstSplitter::new(AstLanguage::Tsx, config).split_into(bytes, &sizer, &mut raw);
+            AstSplitter::new(AstLanguage::Tsx, config).split_into(bytes, sizer, &mut raw);
             merge_spans(&raw, &config, &mut merged);
         }
         "rust" | "rs" => {
-            AstSplitter::new(AstLanguage::Rust, config).split_into(bytes, &sizer, &mut raw);
+            AstSplitter::new(AstLanguage::Rust, config).split_into(bytes, sizer, &mut raw);
             merge_spans(&raw, &config, &mut merged);
         }
         "go" => {
-            AstSplitter::new(AstLanguage::Go, config).split_into(bytes, &sizer, &mut raw);
+            AstSplitter::new(AstLanguage::Go, config).split_into(bytes, sizer, &mut raw);
             merge_spans(&raw, &config, &mut merged);
         }
         other => {
@@ -56,88 +417,81 @@ fn run_chunk(bytes: &[u8], config: ChunkConfig, mode: &str) -> PyResult<ChunkInd
     Ok(merged)
 }
 
-#[inline]
-fn u32_vec_to_le_bytes(v: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(v.len() * 4);
-    for &x in v {
-        out.extend_from_slice(&x.to_le_bytes());
-    }
-    out
+/// Zero-copy offset API: returns a `ChunkResult` exposing read-only Buffer Protocol views
+/// (`starts`, `ends`, `token_lens`, `kinds`) usable with `memoryview` and `np.asarray`.
+#[pyfunction]
+#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic"))]
+fn chunk_offsets(
+    py: Python<'_>,
+    data: &[u8],
+    max_tokens: u16,
+    overlap: u16,
+    min_tokens: u16,
+    mode: &str,
+    tokenizer: &str,
+) -> PyResult<ChunkResult> {
+    let cfg = validate_config(max_tokens, overlap, min_tokens)?;
+    let sizer = build_sizer(tokenizer)?;
+    let idx = py.allow_threads(|| run_chunk(data, cfg, mode, sizer.as_ref()))?;
+    Ok(ChunkResult::from_index(idx))
 }
 
-/// Zero-copy offset API: returns packed little-endian `uint32` `(starts, ends)` buffers.
-/// Wrap with `np.frombuffer(starts, dtype=np.uint32)` without constructing Python strings.
+/// Drop-in compatibility API returning Python strings for each chunk.
+/// Constructs the Python list directly via `PyList_New` + `PyList_SET_ITEM`.
 #[pyfunction]
-#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown"))]
-fn chunk_offsets<'py>(
+#[pyo3(signature = (text, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic"))]
+fn chunk_text<'py>(
+    py: Python<'py>,
+    text: &str,
+    max_tokens: u16,
+    overlap: u16,
+    min_tokens: u16,
+    mode: &str,
+    tokenizer: &str,
+) -> PyResult<Bound<'py, PyList>> {
+    let cfg = validate_config(max_tokens, overlap, min_tokens)?;
+    let sizer = build_sizer(tokenizer)?;
+    let bytes = text.as_bytes();
+    let idx = py.allow_threads(|| run_chunk(bytes, cfg, mode, sizer.as_ref()))?;
+    build_py_str_list(py, text, &idx)
+}
+
+/// Fast chunking API returning Python `bytes` objects for each chunk (avoids UTF-8 -> UCS-2/4 decoding).
+#[pyfunction]
+#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic"))]
+fn chunk_text_bytes<'py>(
     py: Python<'py>,
     data: &[u8],
     max_tokens: u16,
     overlap: u16,
     min_tokens: u16,
     mode: &str,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
-    let cfg = ChunkConfig {
-        max_tokens,
-        overlap_tokens: overlap,
-        min_chunk_tokens: min_tokens,
-    };
-    let idx = py.allow_threads(|| run_chunk(data, cfg, mode))?;
-    let starts_bytes = u32_vec_to_le_bytes(&idx.starts);
-    let ends_bytes = u32_vec_to_le_bytes(&idx.ends);
-    Ok((
-        PyBytes::new(py, &starts_bytes),
-        PyBytes::new(py, &ends_bytes),
-    ))
-}
-
-/// Drop-in compatibility API returning Python strings for each chunk.
-#[pyfunction]
-#[pyo3(signature = (text, max_tokens=512, overlap=0, min_tokens=32, mode="markdown"))]
-fn chunk_text(
-    py: Python<'_>,
-    text: &str,
-    max_tokens: u16,
-    overlap: u16,
-    min_tokens: u16,
-    mode: &str,
-) -> PyResult<Vec<String>> {
-    let cfg = ChunkConfig {
-        max_tokens,
-        overlap_tokens: overlap,
-        min_chunk_tokens: min_tokens,
-    };
-    let bytes = text.as_bytes();
-    let idx = py.allow_threads(|| run_chunk(bytes, cfg, mode))?;
-    let mut chunks = Vec::with_capacity(idx.len());
-    for i in 0..idx.len() {
-        let s = idx.starts[i] as usize;
-        let e = idx.ends[i] as usize;
-        chunks.push(text[s..e].to_owned());
-    }
-    Ok(chunks)
+    tokenizer: &str,
+) -> PyResult<Bound<'py, PyList>> {
+    let cfg = validate_config(max_tokens, overlap, min_tokens)?;
+    let sizer = build_sizer(tokenizer)?;
+    let idx = py.allow_threads(|| run_chunk(data, cfg, mode, sizer.as_ref()))?;
+    build_py_bytes_list(py, data, &idx)
 }
 
 /// Batch-first parallel file chunking with GIL released across all Rayon workers.
+/// Returns a `FileChunkResult` per input path containing zero-copy chunk offsets.
 #[pyfunction]
-#[pyo3(signature = (paths, max_tokens=512, overlap=0, min_tokens=32))]
+#[pyo3(signature = (paths, max_tokens=512, overlap=0, min_tokens=32, tokenizer="heuristic"))]
 fn chunk_files(
     py: Python<'_>,
     paths: Vec<String>,
     max_tokens: u16,
     overlap: u16,
     min_tokens: u16,
-) -> PyResult<Vec<(usize, usize)>> {
-    let cfg = ChunkConfig {
-        max_tokens,
-        overlap_tokens: overlap,
-        min_chunk_tokens: min_tokens,
-    };
+    tokenizer: &str,
+) -> PyResult<Vec<FileChunkResult>> {
+    let cfg = validate_config(max_tokens, overlap, min_tokens)?;
+    let sizer = build_sizer(tokenizer)?;
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    let sizer = FastSimdEstimator::new();
 
     let results = py.allow_threads(|| {
-        chunk_files_parallel(&pb, &sizer, &cfg, false, |path: &Path| {
+        chunk_files_parallel(&pb, sizer.as_ref(), &cfg, true, |path: &Path| {
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                 if let Some(lang) = AstLanguage::from_extension(ext) {
                     return Box::new(AstSplitter::new(lang, cfg));
@@ -150,18 +504,27 @@ fn chunk_files(
         })
     });
 
-    let mut summary = Vec::with_capacity(results.len());
+    let mut out = Vec::with_capacity(results.len());
     for r in results {
-        let info = r.map_err(|e| PyValueError::new_err(e.to_string()))?;
-        summary.push((info.bytes, info.chunks));
+        let info = r.map_err(map_chunk_error)?;
+        let index = info.index.unwrap_or_default();
+        out.push(FileChunkResult {
+            path: info.path.to_string_lossy().into_owned(),
+            bytes: info.bytes,
+            index: Arc::new(index),
+        });
     }
-    Ok(summary)
+    Ok(out)
 }
 
 #[pymodule]
 fn fastchunk(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<BufferView>()?;
+    m.add_class::<ChunkResult>()?;
+    m.add_class::<FileChunkResult>()?;
     m.add_function(wrap_pyfunction!(chunk_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_text, m)?)?;
+    m.add_function(wrap_pyfunction!(chunk_text_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_files, m)?)?;
     Ok(())
 }

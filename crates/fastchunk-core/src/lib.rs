@@ -127,6 +127,54 @@ impl Default for ChunkConfig {
 
 pub trait TokenSizer: Sync {
     fn count_tokens(&self, slice: &[u8]) -> u16;
+
+    /// Optional single-pass preparation hook returning monotonic exclusive token end byte offsets
+    /// for `input`. Returns `None` by default (zero overhead for SIMD/heuristic estimators).
+    #[inline]
+    fn prepare_prefix_offsets(&self, _input: &[u8]) -> Option<Vec<u32>> {
+        None
+    }
+}
+
+/// Prepared per-document token sizer avoiding dynamic dispatch or repeated BPE re-encoding.
+pub enum PreparedSizer<'a> {
+    Direct(&'a dyn TokenSizer),
+    PrefixOffsets(Vec<u32>),
+}
+
+impl<'a> PreparedSizer<'a> {
+    #[inline]
+    pub fn new(sizer: &'a dyn TokenSizer, input: &[u8]) -> Self {
+        match sizer.prepare_prefix_offsets(input) {
+            Some(ends) => Self::PrefixOffsets(ends),
+            None => Self::Direct(sizer),
+        }
+    }
+
+    #[inline]
+    pub fn count_range(&self, input: &[u8], start: usize, end: usize) -> u16 {
+        if start >= end {
+            return 0;
+        }
+        match self {
+            Self::Direct(sizer) => sizer.count_tokens(&input[start..end]),
+            Self::PrefixOffsets(ends) => {
+                if ends.is_empty() {
+                    return 0;
+                }
+                debug_assert!(start <= u32::MAX as usize && end <= u32::MAX as usize);
+                let start_u32 = start as u32;
+                let end_u32 = end as u32;
+                let s = ends.partition_point(|&e| e <= start_u32);
+                let e = ends.partition_point(|&e| e <= end_u32);
+                let mut count = e.saturating_sub(s);
+                if e < ends.len() && (e == 0 || ends[e - 1] < end_u32) {
+                    count += 1;
+                }
+                count.min(u16::MAX as usize) as u16
+            }
+        }
+    }
 }
 
 pub trait Splitter: Sync {

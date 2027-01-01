@@ -309,37 +309,74 @@ impl TokenSizer for FastSimdEstimator {
 
 #[cfg(feature = "bpe")]
 pub mod bpe {
+    use std::borrow::Cow;
+    use std::sync::OnceLock;
+
     use fastchunk_core::TokenSizer;
     use tiktoken_rs::{cl100k_base, o200k_base, CoreBPE};
 
+    static CL100K: OnceLock<Result<CoreBPE, String>> = OnceLock::new();
+    static O200K: OnceLock<Result<CoreBPE, String>> = OnceLock::new();
+
     /// Exact BPE token counter backed by `tiktoken-rs`.
     /// Intended to be called once per atomic span (prefix-sum friendly), never inside merge loops.
+    ///
+    /// Vocabulary instances are cached globally via `OnceLock` so repeated construction
+    /// never reloads vocabulary files.
     pub struct ExactBpeSizer {
-        bpe: CoreBPE,
+        bpe: &'static CoreBPE,
     }
 
     impl ExactBpeSizer {
         pub fn cl100k() -> Result<Self, String> {
-            Ok(Self {
-                bpe: cl100k_base().map_err(|e| e.to_string())?,
-            })
+            let res = CL100K.get_or_init(|| cl100k_base().map_err(|e| e.to_string()));
+            match res {
+                Ok(bpe) => Ok(Self { bpe }),
+                Err(e) => Err(e.clone()),
+            }
         }
 
         pub fn o200k() -> Result<Self, String> {
-            Ok(Self {
-                bpe: o200k_base().map_err(|e| e.to_string())?,
-            })
+            let res = O200K.get_or_init(|| o200k_base().map_err(|e| e.to_string()));
+            match res {
+                Ok(bpe) => Ok(Self { bpe }),
+                Err(e) => Err(e.clone()),
+            }
         }
     }
 
     impl TokenSizer for ExactBpeSizer {
         #[inline]
         fn count_tokens(&self, slice: &[u8]) -> u16 {
-            let text = std::str::from_utf8(slice).unwrap_or("");
+            if slice.is_empty() {
+                return 0;
+            }
+            let text: Cow<'_, str> = match std::str::from_utf8(slice) {
+                Ok(s) => Cow::Borrowed(s),
+                Err(_) => String::from_utf8_lossy(slice),
+            };
             self.bpe
-                .encode_with_special_tokens(text)
+                .encode_with_special_tokens(&text)
                 .len()
                 .min(u16::MAX as usize) as u16
+        }
+
+        fn prepare_prefix_offsets(&self, input: &[u8]) -> Option<Vec<u32>> {
+            if input.is_empty() {
+                return Some(Vec::new());
+            }
+            if input.len() > u32::MAX as usize {
+                return None;
+            }
+            let text = std::str::from_utf8(input).ok()?;
+            let tokens = self.bpe.encode_with_special_tokens(text);
+            let mut ends = Vec::with_capacity(tokens.len());
+            let mut pos: u32 = 0;
+            for bytes in self.bpe._decode_native_and_split(tokens) {
+                pos = pos.saturating_add(bytes.len() as u32);
+                ends.push(pos);
+            }
+            Some(ends)
         }
     }
 }
@@ -355,5 +392,52 @@ mod tests {
         assert!(est.count_tokens(b"hello world") >= 2);
         assert!(est.count_tokens("سلام دنیا".as_bytes()) >= 2);
         assert!(est.count_tokens(b"fn main() { println!(\"hi\"); }") >= 5);
+    }
+
+    #[cfg(feature = "bpe")]
+    #[test]
+    fn exact_bpe_cl100k_and_o200k() {
+        use bpe::ExactBpeSizer;
+
+        let cl_a = ExactBpeSizer::cl100k().expect("cl100k init");
+        let cl_b = ExactBpeSizer::cl100k().expect("cl100k cached");
+        let o2_a = ExactBpeSizer::o200k().expect("o200k init");
+        let o2_b = ExactBpeSizer::o200k().expect("o200k cached");
+
+        for sizer in [&cl_a, &cl_b, &o2_a, &o2_b] {
+            assert_eq!(sizer.count_tokens(b""), 0);
+            assert!(sizer.count_tokens(b"Hello, world!") >= 2);
+            assert!(sizer.count_tokens("سلام دنیا، تست توکن‌ساز".as_bytes()) >= 2);
+            assert!(sizer.count_tokens(b"pub fn add(a: i32, b: i32) -> i32 { a + b }") >= 5);
+            // Invalid UTF-8 must fall back to lossy decoding, never silently return 0.
+            assert!(sizer.count_tokens(b"hello \xff\xfe world") >= 2);
+        }
+
+        // Exact cached parity check.
+        assert_eq!(
+            cl_a.count_tokens(b"fastchunk BPE caching"),
+            cl_b.count_tokens(b"fastchunk BPE caching")
+        );
+        assert_eq!(
+            o2_a.count_tokens(b"fastchunk BPE caching"),
+            o2_b.count_tokens(b"fastchunk BPE caching")
+        );
+
+        // Single-pass PreparedSizer prefix-offset parity.
+        let sample = "pub fn greet() -> &'static str { \"سلام دنیا hello\" }\n";
+        let bytes = sample.as_bytes();
+        let prep_cl = fastchunk_core::PreparedSizer::new(&cl_a, bytes);
+        assert_eq!(
+            prep_cl.count_range(bytes, 0, bytes.len()),
+            cl_a.count_tokens(bytes)
+        );
+        assert!(prep_cl.count_range(bytes, 0, 15) > 0);
+        assert_eq!(prep_cl.count_range(bytes, 10, 10), 0);
+
+        let prep_o2 = fastchunk_core::PreparedSizer::new(&o2_a, bytes);
+        assert_eq!(
+            prep_o2.count_range(bytes, 0, bytes.len()),
+            o2_a.count_tokens(bytes)
+        );
     }
 }

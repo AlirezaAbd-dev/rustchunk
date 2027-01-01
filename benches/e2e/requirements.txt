@@ -1,0 +1,5 @@
+numpy>=1.26
+tiktoken>=0.7
+langchain-text-splitters>=0.3
+chonkie[code]>=1.0
+llama-index-core>=0.12

@@ -6,7 +6,7 @@ use clap::{Parser, ValueEnum};
 use fastchunk_ast::{AstLanguage, AstSplitter};
 use fastchunk_core::parallel::chunk_files_parallel;
 use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, Splitter};
+use fastchunk_core::{ChunkConfig, Splitter, TokenSizer};
 use fastchunk_token::FastSimdEstimator;
 use walkdir::WalkDir;
 
@@ -23,6 +23,13 @@ enum OutputFormat {
     Stats,
     Offsets,
     Jsonl,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum Tokenizer {
+    Heuristic,
+    Cl100k,
+    O200k,
 }
 
 #[derive(Parser, Debug)]
@@ -51,6 +58,46 @@ struct Args {
     /// Output format.
     #[arg(long, value_enum, default_value_t = OutputFormat::Stats)]
     format: OutputFormat,
+
+    /// Token sizing backend.
+    #[arg(long, value_enum, default_value_t = Tokenizer::Heuristic)]
+    tokenizer: Tokenizer,
+}
+
+fn build_sizer(tokenizer: Tokenizer) -> io::Result<Box<dyn TokenSizer>> {
+    match tokenizer {
+        Tokenizer::Heuristic => Ok(Box::new(FastSimdEstimator::new())),
+        Tokenizer::Cl100k => {
+            #[cfg(feature = "bpe")]
+            {
+                fastchunk_token::bpe::ExactBpeSizer::cl100k()
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(|e| io::Error::other(format!("failed to load cl100k: {e}")))
+            }
+            #[cfg(not(feature = "bpe"))]
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "cl100k tokenizer requires compiling fastchunk-cli with --features bpe",
+                ))
+            }
+        }
+        Tokenizer::O200k => {
+            #[cfg(feature = "bpe")]
+            {
+                fastchunk_token::bpe::ExactBpeSizer::o200k()
+                    .map(|s| Box::new(s) as Box<dyn TokenSizer>)
+                    .map_err(|e| io::Error::other(format!("failed to load o200k: {e}")))
+            }
+            #[cfg(not(feature = "bpe"))]
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "o200k tokenizer requires compiling fastchunk-cli with --features bpe",
+                ))
+            }
+        }
+    }
 }
 
 fn collect_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
@@ -105,10 +152,10 @@ fn main() -> io::Result<()> {
 
     let files = collect_files(&args.paths);
     let keep_indices = !matches!(args.format, OutputFormat::Stats);
-    let sizer = FastSimdEstimator::new();
+    let sizer = build_sizer(args.tokenizer)?;
 
     let t0 = Instant::now();
-    let results = chunk_files_parallel(&files, &sizer, &config, keep_indices, |path| {
+    let results = chunk_files_parallel(&files, sizer.as_ref(), &config, keep_indices, |path| {
         make_splitter(path, args.mode, config)
     });
     let elapsed = t0.elapsed();
