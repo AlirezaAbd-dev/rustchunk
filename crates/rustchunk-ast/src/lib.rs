@@ -334,7 +334,8 @@ mod tests {
     #[cfg(feature = "lang-js")]
     #[test]
     fn ast_split_javascript() {
-        let code = b"export function greet(name) { return name; }\nexport const app = () => <div />;\n";
+        let code =
+            b"export function greet(name) { return name; }\nexport const app = () => <div />;\n";
         let mut out = ChunkIndex::new();
         AstSplitter::new(AstLanguage::JavaScript, ChunkConfig::default())
             .split_into(code, &ByteDiv4, &mut out);
@@ -356,7 +357,8 @@ mod tests {
     #[cfg(feature = "lang-c")]
     #[test]
     fn ast_split_c() {
-        let code = b"int add(int a, int b) { return a + b; }\n\nint sub(int a, int b) { return a - b; }\n";
+        let code =
+            b"int add(int a, int b) { return a + b; }\n\nint sub(int a, int b) { return a - b; }\n";
         let mut out = ChunkIndex::new();
         AstSplitter::new(AstLanguage::C, ChunkConfig::default())
             .split_into(code, &ByteDiv4, &mut out);
@@ -400,10 +402,22 @@ mod tests {
     #[test]
     fn from_extension_and_name_all_languages() {
         assert_eq!(AstLanguage::from_extension("PY"), Some(AstLanguage::Python));
-        assert_eq!(AstLanguage::from_extension("js"), Some(AstLanguage::JavaScript));
-        assert_eq!(AstLanguage::from_extension("JSX"), Some(AstLanguage::JavaScript));
-        assert_eq!(AstLanguage::from_extension("mjs"), Some(AstLanguage::JavaScript));
-        assert_eq!(AstLanguage::from_extension("cjs"), Some(AstLanguage::JavaScript));
+        assert_eq!(
+            AstLanguage::from_extension("js"),
+            Some(AstLanguage::JavaScript)
+        );
+        assert_eq!(
+            AstLanguage::from_extension("JSX"),
+            Some(AstLanguage::JavaScript)
+        );
+        assert_eq!(
+            AstLanguage::from_extension("mjs"),
+            Some(AstLanguage::JavaScript)
+        );
+        assert_eq!(
+            AstLanguage::from_extension("cjs"),
+            Some(AstLanguage::JavaScript)
+        );
         assert_eq!(AstLanguage::from_extension("java"), Some(AstLanguage::Java));
         assert_eq!(AstLanguage::from_extension("c"), Some(AstLanguage::C));
         assert_eq!(AstLanguage::from_extension("h"), Some(AstLanguage::C));
@@ -412,7 +426,10 @@ mod tests {
         assert_eq!(AstLanguage::from_extension("cs"), Some(AstLanguage::CSharp));
         assert_eq!(AstLanguage::from_extension("rb"), Some(AstLanguage::Ruby));
 
-        assert_eq!(AstLanguage::from_name("JavaScript"), Some(AstLanguage::JavaScript));
+        assert_eq!(
+            AstLanguage::from_name("JavaScript"),
+            Some(AstLanguage::JavaScript)
+        );
         assert_eq!(AstLanguage::from_name("c++"), Some(AstLanguage::Cpp));
         assert_eq!(AstLanguage::from_name("c#"), Some(AstLanguage::CSharp));
         assert_eq!(AstLanguage::from_name("csharp"), Some(AstLanguage::CSharp));

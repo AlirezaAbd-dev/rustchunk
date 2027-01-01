@@ -390,10 +390,7 @@ mod tests {
         for slice in out.iter_slices(bytes) {
             let s = std::str::from_utf8(slice).unwrap();
             assert!(!s.ends_with("3."), "decimal split incorrectly: {s:?}");
-            assert!(
-                !s.ends_with("example."),
-                "URL split incorrectly: {s:?}"
-            );
+            assert!(!s.ends_with("example."), "URL split incorrectly: {s:?}");
         }
     }
 
@@ -450,7 +447,8 @@ mod tests {
 
     #[test]
     fn oversized_code_block_ignores_sentence_boundaries() {
-        let code = b"```text\nobj.method() obj.other() alpha beta gamma delta epsilon zeta eta\n```\n";
+        let code =
+            b"```text\nobj.method() obj.other() alpha beta gamma delta epsilon zeta eta\n```\n";
         let cfg = ChunkConfig {
             max_tokens: 12,
             overlap_tokens: 0,
@@ -463,7 +461,10 @@ mod tests {
         assert!(out.len() >= 2);
         for slice in out.iter_slices(code) {
             let s = std::str::from_utf8(slice).unwrap();
-            assert!(!s.ends_with(". "), "code block should not split on '. ': {s:?}");
+            assert!(
+                !s.ends_with(". "),
+                "code block should not split on '. ': {s:?}"
+            );
         }
     }
 }

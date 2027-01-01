@@ -53,10 +53,19 @@ fn cli_runs_all_tokenizers_and_formats() {
 fn cli_ast_auto_and_code_modes_new_languages() {
     let exe = env!("CARGO_BIN_EXE_rustchunk");
     let cases = [
-        ("js", "export function a() { return 1; }\n\nexport function b() { return 2; }\n"),
+        (
+            "js",
+            "export function a() { return 1; }\n\nexport function b() { return 2; }\n",
+        ),
         ("java", "public class Alpha {}\n\npublic class Beta {}\n"),
-        ("c", "int add(int a, int b) { return a + b; }\n\nint sub(int a, int b) { return a - b; }\n"),
-        ("cpp", "int add(int a, int b) { return a + b; }\n\nclass Box {};\n"),
+        (
+            "c",
+            "int add(int a, int b) { return a + b; }\n\nint sub(int a, int b) { return a - b; }\n",
+        ),
+        (
+            "cpp",
+            "int add(int a, int b) { return a + b; }\n\nclass Box {};\n",
+        ),
         ("cs", "public class Foo {}\n\npublic class Bar {}\n"),
         ("rb", "def alpha\n  1\nend\n\ndef beta\n  2\nend\n"),
     ];
@@ -78,7 +87,16 @@ fn cli_ast_auto_and_code_modes_new_languages() {
         for mode in ["auto", "code"] {
             let output = Command::new(exe)
                 .arg(&path)
-                .args(["--mode", mode, "--max-tokens", "16", "--min-tokens", "1", "--format", "offsets"])
+                .args([
+                    "--mode",
+                    mode,
+                    "--max-tokens",
+                    "16",
+                    "--min-tokens",
+                    "1",
+                    "--format",
+                    "offsets",
+                ])
                 .output()
                 .expect("run rustchunk cli");
             assert!(
