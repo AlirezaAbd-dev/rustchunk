@@ -13,7 +13,7 @@ Zero-copy Python Buffer Protocol bindings (`abi3-py311`), runtime-dispatched AVX
 When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes, or AI coding tools, large documents and repositories must be split into token-sized chunks before embedding or sending to an LLM. Naive character splitting breaks mid-sentence, corrupts multibyte UTF-8 scripts (like Persian, Arabic, CJK, or emoji), cuts inside fenced code blocks or functions, and bottlenecks on Python regex overhead.
 
 `rustchunk` solves this in Rust while feeling native in Python:
-- **Structure-aware:** Keeps Markdown headings, fenced code blocks (```` ``` ```` / `~~~`), and source-code AST nodes (`Python`, `TypeScript`, `TSX`, `Rust`, `Go`) intact. Other languages and all UTF-8 human languages work cleanly via the SIMD `TextSplitter`.
+- **Structure-aware:** Keeps Markdown headings, fenced code blocks (```` ``` ```` / `~~~`), multilingual prose sentences (Latin `.`/`!`/`?`, Persian/Arabic `؟`/`۔`, CJK `。`/`！`/`？`), and source-code AST nodes (`Python`, `TypeScript`, `TSX`, `Rust`, `Go`, `JavaScript`/JSX, `Java`, `C`, `C++`, `C#`, `Ruby`) intact. Other languages and all UTF-8 human languages work cleanly via the SIMD `TextSplitter`.
 - **Zero-copy & cache-dense:** Returns byte-offset SoA arrays (`starts`, `ends`, `token_lens`, `kinds`) exposed directly to `memoryview` / `numpy.asarray` with zero string copies.
 - **Accurate token budgets:** Ships a ~7 GiB/s branchless AVX2/NEON/SWAR heuristic estimator and optional single-pass exact `tiktoken` (`cl100k_base` / `o200k_base`) sizing.
 
@@ -24,46 +24,50 @@ When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes
 | [**Python Guide**](docs/python.md) | `pip install rustchunk`, API comparison, full parameter & class reference, `ChunkKind` codes, RAG recipe, error handling |
 | [**CLI Guide**](docs/cli.md) | `cargo install rustchunk-cli`, prebuilt binaries, flags, `stats` / `offsets` / `jsonl` schemas, `jq` pipelines |
 | [**Rust Crates Guide**](docs/rust.md) | Crate layout, feature flags, `chunk_bytes`, `chunk_files_parallel`, `ExactBpeSizer`, custom `TokenSizer` |
-| [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, hybrid I/O, `memmem` sharding, SIMD/SWAR math, `PreparedSizer`, PEP 3118 lifetime model |
+| [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, hybrid I/O, `memmem` sharding, SIMD/SWAR math, sentence-boundary splitting, `PreparedSizer`, PEP 3118 lifetime model |
+| [**Changelog**](CHANGELOG.md) | Release notes for `0.2.0`, `0.1.1`, and `0.1.0` |
 
 ## Benchmarks
 
-**Environment:** Linux 7.0.0 x86_64 (12 logical cores), Python 3.14.4, `rustchunk 0.1.0`, `chonkie 2.0.0`, `langchain-text-splitters 1.2.0`, `tiktoken 0.14.0`, `numpy 2.6.0`. Each engine runs in a freshly spawned subprocess (1 warmup + 5 timed iterations); Peak RSS is measured via `/usr/bin/time -f %M`.
+**Environment:** Linux 7.0.0 x86_64 (12 logical cores), Python 3.14.4, `rustchunk 0.2.0`, `chonkie 2.0.0`, `langchain-text-splitters 1.2.0`, `tiktoken 0.14.0`, `numpy 2.6.0`. Each engine runs in a freshly spawned subprocess (1 warmup + 5 timed iterations); Peak RSS is measured via `/usr/bin/time -f %M`.
 
 ### Corpus A — Multilingual Markdown (~20 MiB, English + Persian UTF-8, in-memory)
 
 | Engine | Median (ms) | Throughput (MiB/s) | Speedup vs Slowest | Chunks | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `rustchunk:offsets:heuristic:md` | **11.45** | **1747.03** | **568.1x** | 16410 | **50.0** |
-| `rustchunk:bytes:heuristic:md` | 24.75 | 808.12 | 262.8x | 16410 | 70.0 |
-| `rustchunk:text:heuristic:md` | 30.30 | 660.15 | 214.7x | 16410 | 139.8 |
-| `chonkie:recursive:char:md` | 30.53 | 655.15 | 213.1x | 8951 | 99.2 |
-| `langchain:md:char:md` | 128.67 | 155.44 | 50.5x | 9846 | 164.4 |
-| `rustchunk:offsets:cl100k:md` | 833.46 | 24.00 | 7.8x | 13426 | 122.5 |
-| `rustchunk:text:cl100k:md` | 837.44 | 23.88 | 7.8x | 13426 | 212.6 |
-| `langchain:md:cl100k:md` | 6503.94 | 3.08 | 1.0x | 13426 | 235.3 |
+| `rustchunk:offsets:heuristic:md` | **14.44** | **1385.02** | **886.5x** | 16410 | **48.6** |
+| `rustchunk:bytes:heuristic:md` | 35.60 | 561.82 | 359.6x | 16410 | 68.7 |
+| `chonkie:recursive:char:md` | 40.25 | 496.85 | 318.0x | 8951 | 98.9 |
+| `rustchunk:text:heuristic:md` | 48.56 | 411.89 | 263.6x | 16410 | 138.2 |
+| `langchain:md:char:md` | 126.32 | 158.33 | 101.3x | 9846 | 163.5 |
+| `rustchunk:offsets:cl100k:md` | 943.17 | 21.20 | 13.6x | 13426 | 119.8 |
+| `rustchunk:text:cl100k:md` | 988.12 | 20.24 | 13.0x | 13426 | 209.9 |
+| `langchain:md:cl100k:md` | 12800.56 | 1.56 | 1.0x | 13426 | 234.4 |
 
-### Corpus B — Multi-Language Code (40 × ~250 KiB ≈ 10 MiB, in-memory)
+### Corpus B — Multi-Language Code (36 × ~280 KiB ≈ 10 MiB, 9 languages, in-memory)
+
+Covers Python, TypeScript, Rust, Go, JavaScript, Java, C, C++, and C# (Ruby is omitted from Corpus B because `chonkie 2.0.0` does not support `language="ruby"`).
 
 | Engine | Median (ms) | Throughput (MiB/s) | Speedup vs Slowest | Chunks | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `rustchunk:text_mode:heuristic:code` *(non-AST)* | **8.29** | **1192.32** | **133.7x** | 9980 | **31.8** |
-| `langchain:lang:char:code` *(regex, non-AST)* | 80.33 | 123.02 | 13.8x | 5800 | 62.8 |
-| `chonkie:code:char:code` *(non-tree-sitter)* | 120.94 | 81.71 | 9.2x | 5240 | 32.5 |
-| `rustchunk:ast:heuristic:code` *(real tree-sitter AST)* | 410.52 | 24.07 | 2.7x | 9980 | 191.1 |
-| `rustchunk:ast:cl100k:code` *(real tree-sitter + cl100k)* | 1107.87 | 8.92 | 1.0x | 8300 | 228.1 |
+| `rustchunk:text_mode:heuristic:code` *(non-AST)* | **18.28** | **547.03** | **81.7x** | 9700 | **31.4** |
+| `langchain:lang:char:code` *(regex, non-AST)* | 190.29 | 52.56 | 7.8x | 5860 | 62.4 |
+| `chonkie:code:char:code` *(non-tree-sitter)* | 244.65 | 40.88 | 6.1x | 5264 | 33.4 |
+| `rustchunk:ast:heuristic:code` *(real tree-sitter AST)* | 717.89 | 13.93 | 2.1x | 9700 | 232.1 |
+| `rustchunk:ast:cl100k:code` *(real tree-sitter + cl100k)* | 1493.22 | 6.70 | 1.0x | 8664 | 270.5 |
 
 ### Corpus C — Many Small Files (5,000 × ~4 KiB ≈ 20 MiB, disk I/O)
 
 | Engine | Median (ms) | Throughput (MiB/s) | Speedup vs Slowest | Chunks | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `rustchunk:files:heuristic:small` | **9.59** | **2029.19** | **56.1x** | 15000 | **25.3** |
-| `langchain:files:char:small` | 356.99 | 54.50 | 1.5x | 10000 | 52.4 |
-| `rustchunk:files:cl100k:small` | 537.62 | 36.19 | 1.0x | 15000 | 56.5 |
+| `rustchunk:files:heuristic:small` | **17.08** | **1139.12** | **42.6x** | 15000 | **24.7** |
+| `langchain:files:char:small` | 686.56 | 28.34 | 1.1x | 10000 | 51.7 |
+| `rustchunk:files:cl100k:small` | 727.65 | 26.74 | 1.0x | 15000 | 53.9 |
 
 > **Notes:**
 > 1. On Corpus A, `rustchunk` emits more chunks than char-based splitters because its SIMD/SWAR estimator accounts for multibyte UTF-8 (e.g., Persian) token density, closely matching `cl100k_base` BPE counts.
-> 2. On Corpus B, `chonkie 2.0.0`'s `CodeChunker` does not invoke `tree-sitter` (non-AST), so both apples-to-apples non-AST (`1,192.32 MiB/s`) and true `tree-sitter` AST (`24.07 MiB/s`, `410.52 ms` with per-language reusable `Parser` slots) numbers are reported transparently.
+> 2. On Corpus B, `chonkie 2.0.0`'s `CodeChunker` does not invoke `tree-sitter` (non-AST), so both apples-to-apples non-AST (`547.03 MiB/s`) and true `tree-sitter` AST (`13.93 MiB/s`, `717.89 ms` across 9 languages with per-language reusable `Parser` slots) numbers are reported transparently.
+> 3. Rust Criterion microbenchmark for oversized multilingual prose (`en` + `fa` + `cjk` sentence-boundary splitting): **664.27 MiB/s**.
 
 Reproduce all tables:
 

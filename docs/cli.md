@@ -12,7 +12,7 @@ cargo install rustchunk-cli
 
 ### Prebuilt Binaries
 
-Download standalone binaries from [GitHub Releases](https://github.com/AlirezaAbd-dev/rustchunk/releases/tag/v0.1.0):
+Download standalone binaries from [GitHub Releases](https://github.com/AlirezaAbd-dev/rustchunk/releases):
 - `rustchunk-x86_64-unknown-linux-gnu.tar.gz`
 - `rustchunk-aarch64-unknown-linux-gnu.tar.gz`
 - `rustchunk-aarch64-apple-darwin.tar.gz`
@@ -32,7 +32,7 @@ rustchunk [OPTIONS] <PATHS>...
 
 | Flag | Values | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--mode` | `auto` \| `text` \| `markdown` \| `code` | `auto` | Splitting strategy. `auto` uses AST for `.py`/`.ts`/`.tsx`/`.rs`/`.go`, Markdown for `.md`/`.markdown`, and plain text otherwise. |
+| `--mode` | `auto` \| `text` \| `markdown` \| `code` | `auto` | Splitting strategy. `auto` uses AST for `.py`/`.ts`/`.tsx`/`.rs`/`.go`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.java`/`.c`/`.h`/`.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.cs`/`.rb` (case-insensitive; `.h` maps to `C`), Markdown for `.md`/`.markdown`, and plain text otherwise. |
 | `--tokenizer` | `heuristic` \| `cl100k` \| `o200k` | `heuristic` | Token sizing backend (`cl100k` and `o200k` require the default `bpe` feature). |
 | `--max-tokens` | `1..=65535` | `512` | Maximum token budget per chunk. |
 | `--overlap` | `0..max_tokens` | `0` | Token overlap between consecutive chunks. |

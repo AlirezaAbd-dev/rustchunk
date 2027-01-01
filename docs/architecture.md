@@ -81,12 +81,24 @@ Throughput on 1 MiB inputs (Criterion `--quick`): **7.02–7.25 GiB/s**.
 
 ---
 
-## 7. Reproducing Benchmarks
+## 7. Multilingual Sentence-Boundary Splitting & 11-Slot AST Parser Cache
+
+- **`TextSplitter::split_oversized` (`rustchunk-core/src/text.rs`):** When a `ChunkKind::Plain` paragraph exceeds `max_tokens`, the fallback cut order inside `window = &input[pos..cut]` is:
+  1. Last newline (`memchr::memrchr(b'\n', window)`)
+  2. Last multilingual sentence boundary (`find_last_sentence_boundary(window)`), supporting Latin (`.`, `!`, `?`), Persian/Arabic/Urdu (`؟`, `۔`), and CJK fullwidth (`。`, `！`, `？`) terminators plus closing quotes/brackets (`"`, `'`, `)`, `]`, `»`, `”`, `」`, `』`, `）`). Requires trailing ASCII whitespace for Latin/Persian/Arabic (preserving decimals and URLs), validates full UTF-8 via `std::str::from_utf8` + `char_indices`, and enforces a minimum-progress floor (`boundary >= window.len() / 4`).
+  3. Last ASCII space (`memchr::memrchr(b' ', window)`)
+  4. UTF-8 floor boundary (`floor_utf8_boundary(input, cut)`)
+- **`AstSplitter` (`rustchunk-ast/src/lib.rs`):** Reuses an 11-slot thread-local `[Option<Parser>; AstLanguage::COUNT]` array covering Python, TypeScript, TSX, Rust, Go, JavaScript/JSX, Java, C, C++, C#, and Ruby, with `lang-core` (5 languages) and `lang-all` (11 languages, default) feature groups.
+
+---
+
+## 8. Reproducing Benchmarks
 
 ```bash
 # Rust microbenchmarks
 cargo bench -p rustchunk-core --bench chunk_bench -- --quick
 cargo bench -p rustchunk-token --bench token_bench -- --quick
+cargo bench -p rustchunk-ast --bench ast_bench -- --quick
 
 # E2E Python competitor suite (isolated subprocesses, /usr/bin/time -f %M RSS)
 pip install -r benches/e2e/requirements.txt

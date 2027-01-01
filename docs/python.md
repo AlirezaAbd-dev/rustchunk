@@ -46,14 +46,20 @@ All functions share the same core chunking parameters:
 | Mode | Engine | Behavior |
 | :--- | :--- | :--- |
 | `"markdown"` | `TextSplitter` (Markdown) | Tracks headings (`#`–`######`), fenced code blocks (```` ``` ```` / `~~~`), and blank-line paragraphs. Safe for all UTF-8 languages including Persian, Arabic, CJK, and emoji. |
-| `"text"` | `TextSplitter` (Plain) | Splits on blank-line paragraphs, then `\n`, `' '`, and UTF-8 character boundaries. |
+| `"text"` | `TextSplitter` (Plain) | Splits on blank-line paragraphs, then `\n`, multilingual sentence boundaries (Latin `.`/`!`/`?`, Persian/Arabic `؟`/`۔`, CJK `。`/`！`/`？`), `' '`, and UTF-8 character boundaries. |
 | `"python"` / `"py"` | `AstSplitter` (`tree-sitter`) | Splits on Python AST node boundaries (functions, classes, statements). |
 | `"ts"` / `"typescript"` | `AstSplitter` (`tree-sitter`) | Splits on TypeScript AST node boundaries. |
 | `"tsx"` | `AstSplitter` (`tree-sitter`) | Splits on TSX/React AST node boundaries. |
 | `"rust"` / `"rs"` | `AstSplitter` (`tree-sitter`) | Splits on Rust AST node boundaries. |
 | `"go"` | `AstSplitter` (`tree-sitter`) | Splits on Go AST node boundaries. |
+| `"js"` / `"javascript"` / `"jsx"` | `AstSplitter` (`tree-sitter`) | Splits on JavaScript/JSX AST node boundaries (`.js`/`.jsx`/`.mjs`/`.cjs`). |
+| `"java"` | `AstSplitter` (`tree-sitter`) | Splits on Java AST node boundaries (`.java`). |
+| `"c"` | `AstSplitter` (`tree-sitter`) | Splits on C AST node boundaries (`.c`/`.h`). |
+| `"cpp"` / `"c++"` / `"cxx"` | `AstSplitter` (`tree-sitter`) | Splits on C++ AST node boundaries (`.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`). |
+| `"cs"` / `"csharp"` / `"c#"` | `AstSplitter` (`tree-sitter`) | Splits on C# AST node boundaries (`.cs`). |
+| `"rb"` / `"ruby"` | `AstSplitter` (`tree-sitter`) | Splits on Ruby AST node boundaries (`.rb`). |
 
-> Files larger than `2 MiB` passed to `AstSplitter` automatically fall back to `TextSplitter` so `tree-sitter` never stalls on giant generated files. Other programming languages (JS, Java, C/C++, SQL, etc.) use `TextSplitter` automatically in `chunk_files`.
+> Files larger than `2 MiB` passed to `AstSplitter` automatically fall back to `TextSplitter` so `tree-sitter` never stalls on giant generated files. In `chunk_files`, `.h` defaults to C AST parsing; other languages (SQL, YAML, HTML, etc.) use `TextSplitter` automatically.
 
 ### Supported `tokenizer` Values
 

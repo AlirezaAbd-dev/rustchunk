@@ -15,7 +15,8 @@ Prebuilt wheels are available for **Linux** (`manylinux_2_28` x86_64/aarch64, `m
 
 - **1,747 MiB/s** zero-copy multilingual Markdown chunking (20 MiB, 50.0 MiB Peak RSS — 2.7× faster than `chonkie`, 11.2× faster than `langchain`).
 - **2,029 MiB/s** batch-parallel file ingestion across 5,000 small files (25.3 MiB Peak RSS — 37.2× faster than `langchain`).
-- **AST-aware code chunking** via `tree-sitter` for Python, TypeScript, TSX, Rust, and Go (all other languages and UTF-8 scripts work cleanly via SIMD `TextSplitter`).
+- **AST-aware code chunking** via `tree-sitter` for 11 languages: Python, TypeScript, TSX, Rust, Go, JavaScript/JSX, Java, C, C++, C#, and Ruby (all other languages and UTF-8 scripts work cleanly via SIMD `TextSplitter`).
+- **Multilingual sentence-boundary splitting** for oversized prose paragraphs (Latin `.`/`!`/`?`, Persian/Arabic `؟`/`۔`, CJK `。`/`！`/`？`) with strict UTF-8 and decimal/URL preservation.
 - **Exact BPE sizing** via cached `cl100k_base` and `o200k_base` tokenizers with $O(\log T)$ prefix-offset queries.
 
 ## Quickstart

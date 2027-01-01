@@ -40,6 +40,11 @@ CODE_LANG_MAP = {
     ".ts": ("ts", "typescript"),
     ".rs": ("rust", "rust"),
     ".go": ("go", "go"),
+    ".js": ("js", "javascript"),
+    ".java": ("java", "java"),
+    ".c": ("c", "c"),
+    ".cpp": ("cpp", "cpp"),
+    ".cs": ("csharp", "csharp"),
 }
 
 
@@ -59,8 +64,12 @@ def build_multilingual_markdown(target_bytes: int = 20 * 1024 * 1024) -> str:
     return unit * repeats
 
 
-def build_multilang_code(code_dir: Path, files_per_lang: int = 10, file_bytes: int = 250 * 1024) -> list[str]:
-    """Generate 40 realistic code files (~250 KiB each, ~10 MiB total).
+def build_multilang_code(code_dir: Path, files_per_lang: int = 4, file_bytes: int = 280 * 1024) -> list[str]:
+    """Generate 36 realistic code files (~280 KiB each, ~10 MiB total across 9 languages).
+
+    Covers all 9 AST languages supported by both `chonkie` and `langchain` (Python,
+    TypeScript, Rust, Go, JavaScript, Java, C, C++, C#). Ruby is omitted from Corpus B
+    because `chonkie 2.0.0` does not support `language="ruby"`.
 
     Keeping each file well under `DEFAULT_MAX_AST_BYTES` (2 MiB) ensures `AstSplitter`
     genuinely parses every file with `tree-sitter` rather than falling back to `TextSplitter`.
@@ -93,6 +102,41 @@ def build_multilang_code(code_dir: Path, files_per_lang: int = 10, file_bytes: i
             "    return x*31 + y + {i}\n"
             "}}\n\n",
             "package main\n\n",
+        ),
+        (
+            "js",
+            "export function computeJs{i}(x, y) {{\n"
+            "  return ((x * 31) + y + {i}) >>> 0;\n"
+            "}}\n\n",
+            "",
+        ),
+        (
+            "java",
+            "public class Calc{i} {{\n"
+            "  public int compute(int x, int y) {{ return x * 31 + y + {i}; }}\n"
+            "}}\n\n",
+            "",
+        ),
+        (
+            "c",
+            "int compute_c_{i}(int x, int y) {{\n"
+            "    return x * 31 + y + {i};\n"
+            "}}\n\n",
+            "",
+        ),
+        (
+            "cpp",
+            "int compute_cpp_{i}(int x, int y) {{\n"
+            "    return x * 31 + y + {i};\n"
+            "}}\n\n",
+            "",
+        ),
+        (
+            "cs",
+            "public class Calc{i} {{\n"
+            "  public int Compute(int x, int y) => x * 31 + y + {i};\n"
+            "}}\n\n",
+            "",
         ),
     ]
 
@@ -269,6 +313,11 @@ def run_worker(engine_id: str, corpus_dir: Path) -> None:
             ".ts": Language.TS,
             ".rs": Language.RUST,
             ".go": Language.GO,
+            ".js": Language.JS,
+            ".java": Language.JAVA,
+            ".c": Language.C,
+            ".cpp": Language.CPP,
+            ".cs": Language.CSHARP,
         }
         md_text = (corpus_dir / "multilingual.md").read_text(encoding="utf-8") if engine_id.endswith(":md") else ""
         md_bytes_len = len(md_text.encode("utf-8")) if md_text else 0
@@ -475,7 +524,7 @@ def main() -> None:
                 ],
             ),
             (
-                "Corpus B — Multi-Language Code (40 × ~250 KiB ≈ 10 MiB, in-memory)",
+                "Corpus B — Multi-Language Code (36 × ~280 KiB ≈ 10 MiB, 9 languages, in-memory)",
                 [
                     ("rustchunk", "rustchunk:text_mode:heuristic:code"),
                     ("rustchunk", "rustchunk:ast:heuristic:code"),

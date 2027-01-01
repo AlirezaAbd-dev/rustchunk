@@ -381,28 +381,13 @@ fn run_chunk(
             chunk_large_slice_parallel(bytes, &sp, sizer, &config, &mut merged)
                 .map_err(map_chunk_error)?;
         }
-        "python" | "py" => {
-            AstSplitter::new(AstLanguage::Python, config).split_into(bytes, sizer, &mut raw);
-            merge_spans(&raw, &config, &mut merged);
-        }
-        "ts" | "typescript" => {
-            AstSplitter::new(AstLanguage::TypeScript, config).split_into(bytes, sizer, &mut raw);
-            merge_spans(&raw, &config, &mut merged);
-        }
-        "tsx" => {
-            AstSplitter::new(AstLanguage::Tsx, config).split_into(bytes, sizer, &mut raw);
-            merge_spans(&raw, &config, &mut merged);
-        }
-        "rust" | "rs" => {
-            AstSplitter::new(AstLanguage::Rust, config).split_into(bytes, sizer, &mut raw);
-            merge_spans(&raw, &config, &mut merged);
-        }
-        "go" => {
-            AstSplitter::new(AstLanguage::Go, config).split_into(bytes, sizer, &mut raw);
-            merge_spans(&raw, &config, &mut merged);
-        }
         other => {
-            return Err(PyValueError::new_err(format!("unsupported mode: {other}")));
+            if let Some(lang) = AstLanguage::from_name(other) {
+                AstSplitter::new(lang, config).split_into(bytes, sizer, &mut raw);
+                merge_spans(&raw, &config, &mut merged);
+            } else {
+                return Err(PyValueError::new_err(format!("unsupported mode: {other}")));
+            }
         }
     }
 

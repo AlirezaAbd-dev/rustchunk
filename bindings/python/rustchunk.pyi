@@ -2,7 +2,31 @@ from collections.abc import Buffer
 from typing import Literal
 
 TokenizerKind = Literal["heuristic", "cl100k", "o200k"]
-ChunkMode = Literal["text", "markdown", "python", "py", "ts", "typescript", "tsx", "rust", "rs", "go"]
+ChunkMode = Literal[
+    "text",
+    "markdown",
+    "python",
+    "py",
+    "ts",
+    "typescript",
+    "tsx",
+    "rust",
+    "rs",
+    "go",
+    "js",
+    "javascript",
+    "jsx",
+    "java",
+    "c",
+    "cpp",
+    "c++",
+    "cxx",
+    "cs",
+    "csharp",
+    "c#",
+    "rb",
+    "ruby",
+]
 
 class BufferView(Buffer):
     """Read-only 1D contiguous Buffer Protocol view over a ChunkIndex SoA column."""

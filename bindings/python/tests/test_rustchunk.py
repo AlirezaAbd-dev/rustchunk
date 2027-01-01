@@ -61,6 +61,36 @@ GO_SAMPLE = (
     "func main() { _ = add(1, 2) }\n"
 )
 
+JS_SAMPLE = (
+    "export function add(a, b) { return a + b; }\n\n"
+    "export const Card = () => <div>Hi</div>;\n"
+)
+
+JAVA_SAMPLE = (
+    "public class Alpha { public int x() { return 1; } }\n\n"
+    "public class Beta { public int y() { return 2; } }\n"
+)
+
+C_SAMPLE = (
+    "int add(int a, int b) { return a + b; }\n\n"
+    "int sub(int a, int b) { return a - b; }\n"
+)
+
+CPP_SAMPLE = (
+    "namespace math { int add(int a, int b) { return a + b; } }\n\n"
+    "class Box { public: int v = 0; };\n"
+)
+
+CSHARP_SAMPLE = (
+    "public class Foo { public int X() => 1; }\n\n"
+    "public class Bar { public int Y() => 2; }\n"
+)
+
+RUBY_SAMPLE = (
+    "def alpha\n  1\nend\n\n"
+    "def beta\n  2\nend\n"
+)
+
 
 def test_buffer_protocol_metadata_and_readonly() -> None:
     data = MD_SAMPLE.encode("utf-8")
@@ -139,6 +169,12 @@ def test_numpy_zero_copy_view() -> None:
         (TS_SAMPLE, "ts"),
         (RS_SAMPLE, "rust"),
         (GO_SAMPLE, "go"),
+        (JS_SAMPLE, "javascript"),
+        (JAVA_SAMPLE, "java"),
+        (C_SAMPLE, "c"),
+        (CPP_SAMPLE, "cpp"),
+        (CSHARP_SAMPLE, "csharp"),
+        (RUBY_SAMPLE, "ruby"),
     ],
 )
 def test_offsets_match_chunk_text_exact(text: str, mode: str) -> None:
@@ -235,3 +271,40 @@ def test_error_handling() -> None:
 
     with pytest.raises(OSError):
         rustchunk.chunk_files(["/nonexistent/path/that/does/not/exist.md"])
+
+
+@pytest.mark.parametrize(
+    ("ext", "sample"),
+    [
+        ("js", JS_SAMPLE),
+        ("java", JAVA_SAMPLE),
+        ("c", C_SAMPLE),
+        ("cpp", CPP_SAMPLE),
+        ("cs", CSHARP_SAMPLE),
+        ("rb", RUBY_SAMPLE),
+    ],
+)
+def test_chunk_files_new_ast_languages(tmp_path: Path, ext: str, sample: str) -> None:
+    p = tmp_path / f"sample.{ext}"
+    p.write_text(sample, encoding="utf-8")
+    res = rustchunk.chunk_files([str(p)], max_tokens=16, overlap=0, min_tokens=1)
+    assert len(res) == 1
+    kinds = list(memoryview(res[0].chunks.kinds))
+    assert kinds and all(k == 3 for k in kinds)
+
+
+def test_oversized_multilingual_sentence_boundaries() -> None:
+    en = "First sentence ends cleanly. Second sentence has 3.14159 inside! Third sentence ends? Fourth sentence finishes."
+    chunks_en = rustchunk.chunk_text(en, max_tokens=16, overlap=0, min_tokens=0, mode="text")
+    assert len(chunks_en) >= 2
+    assert chunks_en[0].endswith((". ", "! ", "? "))
+
+    fa = "این اولین جمله فارسی است؟ جمله دوم ادامه دارد» جمله سوم برای تست است. پایان متن."
+    chunks_fa = rustchunk.chunk_text(fa, max_tokens=20, overlap=0, min_tokens=0, mode="text")
+    assert len(chunks_fa) >= 2
+    assert chunks_fa[0].endswith(("؟ ", "» ", ". "))
+
+    cjk = "これは最初の文です。次の文は続きます！質問もあります？最後の文です。"
+    chunks_cjk = rustchunk.chunk_text(cjk, max_tokens=16, overlap=0, min_tokens=0, mode="text")
+    assert len(chunks_cjk) >= 2
+    assert chunks_cjk[0].endswith(("。", "！", "？"))

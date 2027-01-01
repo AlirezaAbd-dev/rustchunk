@@ -10,19 +10,48 @@ keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
 documentation = "https://docs.rs/rustchunk-ast"
-description = "Zero-copy tree-sitter AST code chunker for Python, TypeScript, TSX, Rust, and Go"
+description = "Zero-copy tree-sitter AST code chunker for Python, TypeScript, TSX, Rust, Go, JavaScript, Java, C, C++, C#, and Ruby"
 
 [features]
-default = ["lang-python", "lang-ts", "lang-rust", "lang-go"]
+default = ["lang-all"]
+lang-core = ["lang-python", "lang-ts", "lang-rust", "lang-go"]
+lang-all = [
+    "lang-core",
+    "lang-js",
+    "lang-java",
+    "lang-c",
+    "lang-cpp",
+    "lang-csharp",
+    "lang-ruby",
+]
 lang-python = ["dep:tree-sitter-python"]
 lang-ts = ["dep:tree-sitter-typescript"]
 lang-rust = ["dep:tree-sitter-rust"]
 lang-go = ["dep:tree-sitter-go"]
+lang-js = ["dep:tree-sitter-javascript"]
+lang-java = ["dep:tree-sitter-java"]
+lang-c = ["dep:tree-sitter-c"]
+lang-cpp = ["dep:tree-sitter-cpp"]
+lang-csharp = ["dep:tree-sitter-c-sharp"]
+lang-ruby = ["dep:tree-sitter-ruby"]
 
 [dependencies]
-rustchunk-core = { version = "0.1.1", path = "../rustchunk-core" }
+rustchunk-core = { version = "0.2.0", path = "../rustchunk-core" }
 tree-sitter = "0.24"
 tree-sitter-python = { version = "0.23", optional = true }
 tree-sitter-typescript = { version = "0.23", optional = true }
 tree-sitter-rust = { version = "0.23", optional = true }
 tree-sitter-go = { version = "0.23", optional = true }
+tree-sitter-javascript = { version = "0.23", optional = true }
+tree-sitter-java = { version = "0.23", optional = true }
+tree-sitter-c = { version = "0.23", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
+tree-sitter-c-sharp = { version = "=0.23.1", optional = true }
+tree-sitter-ruby = { version = "0.23", optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "ast_bench"
+harness = false

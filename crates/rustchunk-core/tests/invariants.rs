@@ -195,3 +195,71 @@ fn parallel_equals_sequential_multimb_markdown_with_fences_and_persian() {
         assert_eq!(par_out.kinds, seq_out.kinds);
     }
 }
+
+fn arb_oversized_multilingual_prose() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        Just("English sentence ends cleanly. ".to_string()),
+        Just("Value pi is 3.14159 and link https://example.com/a.b stays intact! ".to_string()),
+        Just("Are quotes preserved? \"Yes!\" ".to_string()),
+        Just("آیا این جمله فارسی درست شکسته می‌شود؟ بله» ".to_string()),
+        Just("這是中文長句。下一個句子！還有嗎？".to_string()),
+        Just("Emoji 🚀🔥✨ should never trigger false sentence matches ".to_string()),
+        Just("short. ".to_string()),
+    ];
+    proptest::collection::vec(piece, 12..48).prop_map(|parts| parts.concat())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn oversized_multilingual_prose_invariants(
+        s in arb_oversized_multilingual_prose(),
+        max_tokens in 8u16..=64u16,
+        num_shards in 2usize..=6usize,
+    ) {
+        let cfg = ChunkConfig {
+            max_tokens,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let bytes = s.as_bytes();
+        let splitter = TextSplitter::new(false, cfg);
+
+        let mut seq_raw = ChunkIndex::new();
+        let mut seq_out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut seq_raw);
+        merge_spans(&seq_raw, &cfg, &mut seq_out);
+
+        let mut prev_start: Option<u32> = None;
+        for i in 0..seq_out.len() {
+            let start = seq_out.starts[i] as usize;
+            let end = seq_out.ends[i] as usize;
+            prop_assert!(start < end, "non-positive progress at {}", i);
+            prop_assert!(s.is_char_boundary(start), "invalid UTF-8 start {}", start);
+            prop_assert!(s.is_char_boundary(end), "invalid UTF-8 end {}", end);
+            prop_assert!(std::str::from_utf8(seq_out.slice(i, bytes)).is_ok());
+            if let Some(ps) = prev_start {
+                prop_assert!(seq_out.starts[i] >= ps);
+            }
+            prev_start = Some(seq_out.starts[i]);
+        }
+
+        let mut par_out = ChunkIndex::new();
+        chunk_slice_parallel_with_threshold(
+            bytes,
+            &splitter,
+            &ByteDiv4,
+            &cfg,
+            16,
+            num_shards,
+            &mut par_out,
+        )
+        .unwrap();
+
+        prop_assert_eq!(par_out.starts, seq_out.starts);
+        prop_assert_eq!(par_out.ends, seq_out.ends);
+        prop_assert_eq!(par_out.token_lens, seq_out.token_lens);
+        prop_assert_eq!(par_out.kinds, seq_out.kinds);
+    }
+}

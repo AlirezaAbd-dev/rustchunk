@@ -1,6 +1,6 @@
 [package]
 name = "rustchunk-py"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
@@ -18,6 +18,6 @@ bpe = ["rustchunk-token/bpe"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
-rustchunk-core = { version = "0.1.1", path = "../../crates/rustchunk-core" }
-rustchunk-token = { version = "0.1.1", path = "../../crates/rustchunk-token" }
-rustchunk-ast = { version = "0.1.1", path = "../../crates/rustchunk-ast" }
+rustchunk-core = { version = "0.2.0", path = "../../crates/rustchunk-core" }
+rustchunk-token = { version = "0.2.0", path = "../../crates/rustchunk-token" }
+rustchunk-ast = { version = "0.2.0", path = "../../crates/rustchunk-ast" }

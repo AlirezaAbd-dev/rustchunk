@@ -74,10 +74,37 @@ fn bench_soa_merge(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_oversized_prose(c: &mut Criterion) {
+    let unit = "This is a long continuous prose paragraph without blank lines containing 3.14159 and https://example.com/path.html! آیا این جمله فارسی به درستی شکسته می‌شود؟ これは日本語の長い段落です。次の文は続きます！ ";
+    let data = unit.repeat(2_500);
+    let bytes = data.as_bytes();
+    let cfg = ChunkConfig {
+        max_tokens: 128,
+        overlap_tokens: 0,
+        min_chunk_tokens: 16,
+    };
+    let splitter = TextSplitter::new(false, cfg);
+    let mut raw = ChunkIndex::new();
+    let mut merged = ChunkIndex::new();
+
+    let mut group = c.benchmark_group("oversized_prose");
+    group.throughput(Throughput::Bytes(bytes.len() as u64));
+    group.bench_function("en_fa_cjk_sentence_split", |b| {
+        b.iter(|| {
+            raw.clear();
+            splitter.split_into(black_box(bytes), &FastBenchSizer, &mut raw);
+            merge_spans(&raw, &cfg, &mut merged);
+            black_box(merged.len())
+        });
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_english_markdown,
     bench_multilingual_persian,
+    bench_oversized_prose,
     bench_soa_merge
 );
 criterion_main!(benches);

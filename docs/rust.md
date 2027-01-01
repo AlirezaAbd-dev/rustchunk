@@ -6,7 +6,7 @@
 | :--- | :--- |
 | [`rustchunk-core`](https://crates.io/crates/rustchunk-core) | `ChunkIndex` (SoA), `TextSplitter`, `merge_spans`, hybrid I/O, fence-aware parallel sharding, `PreparedSizer`, UTF-8 helpers |
 | [`rustchunk-token`](https://crates.io/crates/rustchunk-token) | `FastSimdEstimator` (AVX2/NEON/SWAR) and optional cached `ExactBpeSizer` (`cl100k`/`o200k`) |
-| [`rustchunk-ast`](https://crates.io/crates/rustchunk-ast) | Feature-gated `tree-sitter` `AstSplitter` for Python, TypeScript, TSX, Rust, and Go |
+| [`rustchunk-ast`](https://crates.io/crates/rustchunk-ast) | Feature-gated `tree-sitter` `AstSplitter` for Python, TypeScript, TSX, Rust, Go, JavaScript, Java, C, C++, C#, and Ruby |
 | [`rustchunk-cli`](https://crates.io/crates/rustchunk-cli) | Standalone `rustchunk` CLI binary |
 
 ---
@@ -18,15 +18,22 @@
 - `bpe` — enables `rustchunk_token::bpe::ExactBpeSizer` backed by `tiktoken-rs` (`cl100k_base` / `o200k_base`).
 
 ### `rustchunk-ast`
-- `default = ["lang-python", "lang-ts", "lang-rust", "lang-go"]`
-- Individual grammar flags: `lang-python`, `lang-ts` (includes TypeScript & TSX), `lang-rust`, `lang-go`.
+- `default = ["lang-all"]`
+- Feature groups:
+  - `lang-core` — enables `lang-python`, `lang-ts` (TypeScript & TSX), `lang-rust`, and `lang-go`.
+  - `lang-all` — enables `lang-core` plus all 6 v0.2.0 languages (`lang-js`, `lang-java`, `lang-c`, `lang-cpp`, `lang-csharp`, `lang-ruby`).
+- Individual grammar flags: `lang-python`, `lang-ts`, `lang-rust`, `lang-go`, `lang-js`, `lang-java`, `lang-c`, `lang-cpp`, `lang-csharp`, `lang-ruby`.
+- `AstLanguage` is marked `#[non_exhaustive]` as of `0.2.0`. Use `AstLanguage::from_extension` (case-insensitive; `.h` maps to `C`) or `AstLanguage::from_name` for alias lookup.
 
 ```toml
 # Minimal build with only Rust AST grammar and no BPE vocabulary dependency:
 [dependencies]
-rustchunk-core = "0.1"
-rustchunk-token = "0.1"
-rustchunk-ast = { version = "0.1", default-features = false, features = ["lang-rust"] }
+rustchunk-core = "0.2"
+rustchunk-token = "0.2"
+rustchunk-ast = { version = "0.2", default-features = false, features = ["lang-rust"] }
+
+# Or pick the smaller 5-language core group:
+rustchunk-ast = { version = "0.2", default-features = false, features = ["lang-core"] }
 ```
 
 ---

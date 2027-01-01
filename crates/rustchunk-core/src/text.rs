@@ -112,7 +112,8 @@ impl TextSplitter {
                 tok = prepared.count_range(input, pos, cut);
             }
 
-            // Prefer splitting on newline, then space, within [pos, cut].
+            // Prefer splitting on newline, then sentence boundary (plain prose only),
+            // then space, within [pos, cut].
             let window = &input[pos..cut];
             let best_cut = if let Some(nl) = memchr::memrchr(b'\n', window) {
                 if nl > 0 {
@@ -120,6 +121,11 @@ impl TextSplitter {
                 } else {
                     floor_utf8_boundary(input, cut)
                 }
+            } else if let Some(sb) = (kind == ChunkKind::Plain)
+                .then(|| find_last_sentence_boundary(window))
+                .flatten()
+            {
+                pos + sb
             } else if let Some(sp) = memchr::memrchr(b' ', window) {
                 if sp > 0 {
                     pos + sp + 1
@@ -147,6 +153,69 @@ impl TextSplitter {
             pos = final_end;
         }
     }
+}
+
+#[inline]
+fn is_sentence_closer(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\'' | ')' | ']' | '\u{00BB}' | '\u{201D}' | '\u{300D}' | '\u{300F}' | '\u{FF09}'
+    )
+}
+
+#[inline]
+fn is_ascii_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Finds the last multilingual sentence boundary inside `window` that satisfies
+/// the minimum-progress floor (`boundary >= window.len() / 4`).
+///
+/// Validates full UTF-8 sequences via `std::str::from_utf8` and `char_indices`
+/// so unrelated multi-byte characters (such as emoji) can never false-match.
+fn find_last_sentence_boundary(window: &[u8]) -> Option<usize> {
+    let min_progress = window.len() / 4;
+    let s = std::str::from_utf8(window).ok()?;
+    let bytes = s.as_bytes();
+
+    for (idx, ch) in s.char_indices().rev() {
+        let requires_ws = match ch {
+            '.' | '!' | '?' | '\u{061F}' | '\u{06D4}' => true,
+            '\u{3002}' | '\u{FF01}' | '\u{FF1F}' => false,
+            _ => continue,
+        };
+
+        let mut end = idx + ch.len_utf8();
+        debug_assert!(s.is_char_boundary(end));
+
+        // Consume optional closing quotes/brackets immediately after the terminator.
+        while end < s.len() {
+            let next_ch = match s[end..].chars().next() {
+                Some(c) if is_sentence_closer(c) => c,
+                _ => break,
+            };
+            end += next_ch.len_utf8();
+        }
+
+        // Consume trailing ASCII whitespace.
+        let ws_start = end;
+        while end < bytes.len() && is_ascii_ws(bytes[end]) {
+            end += 1;
+        }
+        let had_ws = end > ws_start;
+
+        if (!requires_ws || had_ws) && end > 0 {
+            if end >= min_progress && s.is_char_boundary(end) {
+                return Some(end);
+            }
+            // Earlier sentence boundaries in the reverse scan would be even smaller.
+            if end < min_progress {
+                return None;
+            }
+        }
+    }
+
+    None
 }
 
 #[inline]
@@ -290,6 +359,111 @@ mod tests {
                 std::str::from_utf8(slice).is_ok(),
                 "invalid UTF-8 boundary produced"
             );
+        }
+    }
+
+    #[test]
+    fn oversized_english_splits_at_sentence_boundary() {
+        let text = "Alpha sentence ends here. Beta sentence has 3.14159 and https://example.com/a.b inside! Gamma? Delta final words here.";
+        let bytes = text.as_bytes();
+        let cfg = ChunkConfig {
+            max_tokens: 18,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let splitter = TextSplitter::new(false, cfg);
+        let mut out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut out);
+
+        assert!(out.len() >= 2);
+        let first = std::str::from_utf8(out.slice(0, bytes)).unwrap();
+        assert!(
+            first.ends_with(". ") || first.ends_with("! ") || first.ends_with("? "),
+            "expected sentence boundary, got {first:?}"
+        );
+        // Decimals and URLs must never be split mid-token.
+        let joined: String = out
+            .iter_slices(bytes)
+            .map(|s| std::str::from_utf8(s).unwrap())
+            .collect();
+        assert_eq!(joined, text);
+        for slice in out.iter_slices(bytes) {
+            let s = std::str::from_utf8(slice).unwrap();
+            assert!(!s.ends_with("3."), "decimal split incorrectly: {s:?}");
+            assert!(
+                !s.ends_with("example."),
+                "URL split incorrectly: {s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_persian_splits_at_sentence_boundary() {
+        let text = "این اولین جمله فارسی است؟ جمله دوم با «نقل قول» ادامه دارد» جمله سوم برای آزمایش مرز جمله است. پایان متن آزمایشی اینجاست.";
+        let bytes = text.as_bytes();
+        let cfg = ChunkConfig {
+            max_tokens: 24,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let splitter = TextSplitter::new(false, cfg);
+        let mut out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut out);
+
+        assert!(out.len() >= 2);
+        let first = std::str::from_utf8(out.slice(0, bytes)).unwrap();
+        assert!(
+            first.ends_with("؟ ") || first.ends_with("» ") || first.ends_with(". "),
+            "expected Persian sentence boundary, got {first:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_cjk_splits_at_sentence_boundary() {
+        let text = "これは最初の文です。次の文は感嘆符で終わります！さらに質問文もあります？「引用の文」最後の文は少し長めにします。";
+        let bytes = text.as_bytes();
+        let cfg = ChunkConfig {
+            max_tokens: 18,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let splitter = TextSplitter::new(false, cfg);
+        let mut out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut out);
+
+        assert!(out.len() >= 2);
+        let first = std::str::from_utf8(out.slice(0, bytes)).unwrap();
+        assert!(
+            first.ends_with('。') || first.ends_with('！') || first.ends_with('？'),
+            "expected CJK sentence boundary, got {first:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_sentence_boundary_respects_min_progress_floor() {
+        let window = b"Hi. word word word word word word word word word word";
+        assert!(
+            find_last_sentence_boundary(window).is_none(),
+            "early boundary < len/4 must fall through"
+        );
+    }
+
+    #[test]
+    fn oversized_code_block_ignores_sentence_boundaries() {
+        let code = b"```text\nobj.method() obj.other() alpha beta gamma delta epsilon zeta eta\n```\n";
+        let cfg = ChunkConfig {
+            max_tokens: 12,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let splitter = TextSplitter::new(true, cfg);
+        let mut out = ChunkIndex::new();
+        splitter.split_into(code, &ByteDiv4, &mut out);
+
+        assert!(out.len() >= 2);
+        for slice in out.iter_slices(code) {
+            let s = std::str::from_utf8(slice).unwrap();
+            assert!(!s.ends_with(". "), "code block should not split on '. ': {s:?}");
         }
     }
 }
