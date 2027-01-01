@@ -380,15 +380,22 @@ jobs:
             local ver
             ver=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
             local code
-            code=$(curl -s -o /dev/null -w "%{http_code}" "https://crates.io/api/v1/crates/${crate}/${ver}")
+            code=$(curl -s -A "rustchunk-release-ci (https://github.com/AlirezaAbd-dev/rustchunk)" -o /dev/null -w "%{http_code}" "https://crates.io/api/v1/crates/${crate}/${ver}")
             if [ "$code" = "200" ]; then
               echo "Skipping ${crate}@${ver} (already published on crates.io)"
               return 0
             fi
             for attempt in 1 2 3 4; do
               echo "Publishing ${crate}@${ver} (attempt ${attempt}/4)..."
-              if cargo publish -p "${crate}" --locked; then
+              local out
+              if out=$(cargo publish -p "${crate}" --locked 2>&1); then
+                echo "$out"
                 sleep 35
+                return 0
+              fi
+              echo "$out"
+              if echo "$out" | grep -q "already exists on crates.io"; then
+                echo "Skipping ${crate}@${ver} (already exists on crates.io index)"
                 return 0
               fi
               echo "Retrying ${crate} after 35s for crates.io index propagation..."
