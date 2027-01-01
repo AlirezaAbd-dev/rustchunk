@@ -299,4 +299,27 @@ proptest! {
             prev_ls = ls;
         }
     }
+
+    #[test]
+    fn diff_chunks_invariants(
+        old_hashes in proptest::collection::vec(0u64..16u64, 0..64),
+        new_hashes in proptest::collection::vec(0u64..16u64, 0..64),
+    ) {
+        let diff = rustchunk_core::diff_chunks(&old_hashes, &new_hashes);
+        prop_assert_eq!(diff.unchanged_old.len(), diff.unchanged_new.len());
+        prop_assert_eq!(diff.unchanged_old.len() + diff.removed.len(), old_hashes.len());
+        prop_assert_eq!(diff.unchanged_new.len() + diff.added.len(), new_hashes.len());
+        for (&oi, &ni) in diff.unchanged_old.iter().zip(diff.unchanged_new.iter()) {
+            prop_assert_eq!(old_hashes[oi as usize], new_hashes[ni as usize]);
+        }
+        for w in diff.added.windows(2) {
+            prop_assert!(w[0] < w[1], "added not strictly sorted: {:?}", diff.added);
+        }
+        for w in diff.removed.windows(2) {
+            prop_assert!(w[0] < w[1], "removed not strictly sorted: {:?}", diff.removed);
+        }
+        for w in diff.unchanged_new.windows(2) {
+            prop_assert!(w[0] < w[1], "unchanged_new not strictly sorted: {:?}", diff.unchanged_new);
+        }
+    }
 }

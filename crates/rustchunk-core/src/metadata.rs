@@ -4,9 +4,10 @@
 //! Kept completely separate from [`ChunkIndex`] so the default zero-copy SoA
 //! fast path pays zero memory or CPU overhead when metadata is not requested.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use memchr::{memchr, memchr_iter};
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::text::TextSplitter;
 use crate::ChunkIndex;
@@ -28,6 +29,7 @@ pub struct ChunkMeta {
     pub parent_symbol_ids: Vec<u32>,
     pub heading_offsets: Vec<u32>,
     pub heading_ids: Vec<u32>,
+    pub hashes: Vec<u64>,
 }
 
 impl ChunkMeta {
@@ -54,6 +56,16 @@ impl ChunkMeta {
     #[inline]
     pub fn line_ends(&self) -> &[u32] {
         &self.line_ends
+    }
+
+    #[inline]
+    pub fn hashes(&self) -> &[u64] {
+        &self.hashes
+    }
+
+    #[inline]
+    pub fn hash(&self, i: usize) -> Option<u64> {
+        self.hashes.get(i).copied()
     }
 
     #[inline]
@@ -360,6 +372,63 @@ pub fn attach_symbol_spans(spans: &[SymbolSpan], index: &ChunkIndex, meta: &mut 
     }
 }
 
+/// Computes 64-bit `xxh3` content hashes for every chunk span `[s, e)` in `index`.
+///
+/// Can be invoked standalone when callers only need content hashes without line numbers
+/// or heading breadcrumbs.
+pub fn compute_chunk_hashes(input: &[u8], index: &ChunkIndex) -> Vec<u64> {
+    let n = index.len();
+    let mut hashes = Vec::with_capacity(n);
+    for i in 0..n {
+        let s = index.starts[i] as usize;
+        let e = index.ends[i] as usize;
+        hashes.push(xxh3_64(&input[s..e]));
+    }
+    hashes
+}
+
+/// Structure-of-Arrays (SoA) incremental diff between two sequences of chunk hashes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkDiff {
+    pub added: Vec<u32>,
+    pub removed: Vec<u32>,
+    pub unchanged_old: Vec<u32>,
+    pub unchanged_new: Vec<u32>,
+}
+
+/// Diffs `old_hashes` against `new_hashes` with multiset semantics (accurate duplicate handling).
+///
+/// Guarantees:
+/// - `unchanged_old.len() == unchanged_new.len()`
+/// - `unchanged_old.len() + removed.len() == old_hashes.len()`
+/// - `unchanged_new.len() + added.len() == new_hashes.len()`
+/// - `old_hashes[unchanged_old[k]] == new_hashes[unchanged_new[k]]` for all `k`
+/// - `added`, `removed`, and `unchanged_new` are strictly sorted ascending.
+pub fn diff_chunks(old_hashes: &[u64], new_hashes: &[u64]) -> ChunkDiff {
+    let mut old_map: HashMap<u64, VecDeque<u32>> = HashMap::with_capacity(old_hashes.len());
+    for (idx, &h) in old_hashes.iter().enumerate() {
+        old_map.entry(h).or_default().push_back(idx as u32);
+    }
+
+    let mut diff = ChunkDiff::default();
+    for (new_idx, &h) in new_hashes.iter().enumerate() {
+        if let Some(queue) = old_map.get_mut(&h) {
+            if let Some(old_idx) = queue.pop_front() {
+                diff.unchanged_old.push(old_idx);
+                diff.unchanged_new.push(new_idx as u32);
+                continue;
+            }
+        }
+        diff.added.push(new_idx as u32);
+    }
+
+    for queue in old_map.into_values() {
+        diff.removed.extend(queue);
+    }
+    diff.removed.sort_unstable();
+    diff
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +537,49 @@ mod tests {
         assert_eq!(meta.parent_symbol(1), Some("MyStruct"));
         assert_eq!(meta.symbol(2), Some("first_small"));
         assert_eq!(meta.parent_symbol(2), Some("MyStruct"));
+    }
+
+    #[test]
+    fn content_hashes_stable_across_line_shifts() {
+        let old_src = b"fn stable() -> i32 { 42 }\n";
+        let new_src = b"// added line 1\n// added line 2\nfn stable() -> i32 { 42 }\n";
+
+        let mut old_idx = ChunkIndex::new();
+        old_idx.push(0, old_src.len() as u32, 8, ChunkKind::AstSymbol);
+        let mut new_idx = ChunkIndex::new();
+        new_idx.push(32, new_src.len() as u32, 8, ChunkKind::AstSymbol);
+
+        let old_hashes = compute_chunk_hashes(old_src, &old_idx);
+        let new_hashes = compute_chunk_hashes(new_src, &new_idx);
+        assert_eq!(old_hashes, new_hashes);
+    }
+
+    #[test]
+    fn diff_chunks_multiset_and_edge_cases() {
+        // Duplicate handling: old=[A, A, B], new=[A, C, A, A]
+        let a = 10u64;
+        let b = 20u64;
+        let c = 30u64;
+        let d = diff_chunks(&[a, a, b], &[a, c, a, a]);
+        assert_eq!(d.unchanged_old, vec![0, 1]);
+        assert_eq!(d.unchanged_new, vec![0, 2]);
+        assert_eq!(d.added, vec![1, 3]);
+        assert_eq!(d.removed, vec![2]);
+
+        // Empty.
+        assert_eq!(diff_chunks(&[], &[]), ChunkDiff::default());
+        // All added.
+        let all_add = diff_chunks(&[], &[a, b]);
+        assert_eq!(all_add.added, vec![0, 1]);
+        assert!(all_add.removed.is_empty());
+        // All removed.
+        let all_rem = diff_chunks(&[a, b], &[]);
+        assert_eq!(all_rem.removed, vec![0, 1]);
+        assert!(all_rem.added.is_empty());
+        // Identical.
+        let same = diff_chunks(&[a, b, a], &[a, b, a]);
+        assert_eq!(same.unchanged_old, vec![0, 1, 2]);
+        assert_eq!(same.unchanged_new, vec![0, 1, 2]);
+        assert!(same.added.is_empty() && same.removed.is_empty());
     }
 }

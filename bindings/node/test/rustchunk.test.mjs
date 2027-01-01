@@ -12,6 +12,7 @@ import {
   chunkOffsets,
   chunkOffsetsSync,
   chunkTextSync,
+  diffChunks,
 } from "../index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -56,11 +57,13 @@ test("dual CJS and ESM entrypoints export identical API", () => {
   assert.equal(typeof cjs.chunkOffsets, "function");
   assert.equal(typeof cjs.chunkFiles, "function");
   assert.equal(typeof cjs.chunkFilesText, "function");
+  assert.equal(typeof cjs.diffChunks, "function");
   assert.equal(typeof chunkOffsetsSync, "function");
   assert.equal(typeof chunkTextSync, "function");
   assert.equal(typeof chunkOffsets, "function");
   assert.equal(typeof chunkFiles, "function");
   assert.equal(typeof chunkFilesText, "function");
+  assert.equal(typeof diffChunks, "function");
 });
 
 test("zero-copy typed arrays and exact byte-offset slicing", async () => {
@@ -411,4 +414,42 @@ test("includeMetadata: AST symbols, parentSymbols, and oversized split propagati
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("xxh3 hashes (BigUint64Array) and multiset diffChunks with line-shift stability", () => {
+  const noMeta = chunkOffsetsSync("hello\n", { mode: "text" });
+  assert.equal(noMeta.hashes, undefined);
+
+  const oldSrc = "def alpha():\n    return 1\n\ndef beta():\n    return 2\n";
+  const newSrc =
+    "# added header\ndef alpha():\n    return 1\n\ndef beta():\n    return 2\n\ndef gamma():\n    return 3\n";
+  const oldRes = chunkOffsetsSync(Buffer.from(oldSrc, "utf8"), {
+    maxTokens: 10,
+    minTokens: 0,
+    mode: "python",
+    includeMetadata: true,
+  });
+  const newRes = chunkOffsetsSync(Buffer.from(newSrc, "utf8"), {
+    maxTokens: 10,
+    minTokens: 0,
+    mode: "python",
+    includeMetadata: true,
+  });
+
+  assert.ok(oldRes.hashes instanceof BigUint64Array);
+  assert.ok(newRes.hashes instanceof BigUint64Array);
+  assert.equal(oldRes.hashes.length, oldRes.starts.length);
+
+  const d1 = diffChunks(oldRes.hashes, newRes.hashes);
+  const d2 = diffChunks(Array.from(oldRes.hashes), Array.from(newRes.hashes));
+  assert.ok(d1.added instanceof Uint32Array);
+  assert.ok(d1.removed instanceof Uint32Array);
+  assert.ok(d1.unchangedOld instanceof Uint32Array);
+  assert.ok(d1.unchangedNew instanceof Uint32Array);
+  assert.deepEqual(d1.unchangedOld, d2.unchangedOld);
+  assert.deepEqual(d1.added, d2.added);
+  assert.deepEqual(d1.removed, d2.removed);
+  assert.equal(d1.unchangedOld.length, 2);
+  assert.ok(d1.added.length >= 1);
+  assert.equal(d1.removed.length, 0);
 });

@@ -901,3 +901,4 @@ module.exports.chunkFilesText = nativeBinding.chunkFilesText
 module.exports.chunkOffsets = nativeBinding.chunkOffsets
 module.exports.chunkOffsetsSync = nativeBinding.chunkOffsetsSync
 module.exports.chunkTextSync = nativeBinding.chunkTextSync
+module.exports.diffChunks = nativeBinding.diffChunks

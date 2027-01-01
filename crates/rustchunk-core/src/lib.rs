@@ -33,7 +33,7 @@ pub mod metadata;
 pub mod parallel;
 pub mod text;
 
-pub use metadata::{ChunkMeta, SymbolSpan, NO_META};
+pub use metadata::{compute_chunk_hashes, diff_chunks, ChunkDiff, ChunkMeta, SymbolSpan, NO_META};
 
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -4,6 +4,8 @@ import {
   chunkOffsets,
   chunkOffsetsSync,
   chunkTextSync,
+  diffChunks,
+  type ChunkDiffResult,
   type ChunkOptions,
   type ChunkResult,
   type FileChunkResult,
@@ -50,9 +52,28 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
     const len: number = f.length;
     const ls: Uint32Array | undefined = f.lineStarts;
     const le: Uint32Array | undefined = f.lineEnds;
+    const hashes: BigUint64Array | undefined = f.hashes;
     const syms: Array<string | null | undefined> | undefined = f.symbols;
     const psyms: Array<string | null | undefined> | undefined = f.parentSymbols;
     const hps: Array<Array<string>> | undefined = f.headingPaths;
-    console.log(f.path, first, s.length, e.length, tl.length, k.length, len, ls, le, syms, psyms, hps);
+    console.log(
+      f.path,
+      first,
+      s.length,
+      e.length,
+      tl.length,
+      k.length,
+      len,
+      ls,
+      le,
+      hashes,
+      syms,
+      psyms,
+      hps,
+    );
   }
+
+  const diff1: ChunkDiffResult = diffChunks(new BigUint64Array([1n, 2n]), new BigUint64Array([2n, 3n]));
+  const diff2: ChunkDiffResult = diffChunks([1n, 2n], [2n, 3n]);
+  console.log(diff1.added.length, diff2.removed.length);
 }

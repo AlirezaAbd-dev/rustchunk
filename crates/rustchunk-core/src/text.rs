@@ -1,6 +1,8 @@
 use memchr::memchr;
 
-use crate::metadata::{compute_line_numbers, compute_markdown_headings, ChunkMeta};
+use crate::metadata::{
+    compute_chunk_hashes, compute_line_numbers, compute_markdown_headings, ChunkMeta,
+};
 use crate::{
     chunk_bytes, floor_utf8_boundary, ChunkConfig, ChunkError, ChunkIndex, ChunkKind,
     PreparedSizer, Splitter, TokenSizer,
@@ -67,6 +69,7 @@ impl TextSplitter {
         if self.markdown {
             compute_markdown_headings(input, &out, &mut meta);
         }
+        meta.hashes = compute_chunk_hashes(input, &out);
         Ok((out, meta))
     }
 

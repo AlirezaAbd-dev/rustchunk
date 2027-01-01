@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
+use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyBufferError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -15,7 +16,10 @@ use rustchunk_core::parallel::{
     chunk_files_parallel, chunk_large_slice_parallel, chunk_large_slice_parallel_with_metadata,
 };
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, Splitter, TokenSizer};
+use rustchunk_core::{
+    diff_chunks as core_diff_chunks, ChunkConfig, ChunkDiff, ChunkError, ChunkIndex, ChunkMeta,
+    Splitter, TokenSizer,
+};
 use rustchunk_token::FastSimdEstimator;
 
 #[derive(Copy, Clone, Debug)]
@@ -26,15 +30,26 @@ enum ArrayKind {
     Kinds,
     LineStarts,
     LineEnds,
+    Hashes,
+    DiffAdded,
+    DiffRemoved,
+    DiffUnchangedOld,
+    DiffUnchangedNew,
 }
 
 impl ArrayKind {
     #[inline]
     fn itemsize(self) -> isize {
         match self {
-            Self::Starts | Self::Ends | Self::LineStarts | Self::LineEnds => {
-                std::mem::size_of::<u32>() as isize
-            }
+            Self::Hashes => std::mem::size_of::<u64>() as isize,
+            Self::Starts
+            | Self::Ends
+            | Self::LineStarts
+            | Self::LineEnds
+            | Self::DiffAdded
+            | Self::DiffRemoved
+            | Self::DiffUnchangedOld
+            | Self::DiffUnchangedNew => std::mem::size_of::<u32>() as isize,
             Self::TokenLens => std::mem::size_of::<u16>() as isize,
             Self::Kinds => std::mem::size_of::<u8>() as isize,
         }
@@ -43,9 +58,15 @@ impl ArrayKind {
     #[inline]
     fn format_cstr(self) -> *const c_char {
         match self {
-            Self::Starts | Self::Ends | Self::LineStarts | Self::LineEnds => {
-                b"I\0".as_ptr() as *const c_char
-            }
+            Self::Hashes => b"Q\0".as_ptr() as *const c_char,
+            Self::Starts
+            | Self::Ends
+            | Self::LineStarts
+            | Self::LineEnds
+            | Self::DiffAdded
+            | Self::DiffRemoved
+            | Self::DiffUnchangedOld
+            | Self::DiffUnchangedNew => b"I\0".as_ptr() as *const c_char,
             Self::TokenLens => b"H\0".as_ptr() as *const c_char,
             Self::Kinds => b"B\0".as_ptr() as *const c_char,
         }
@@ -55,6 +76,7 @@ impl ArrayKind {
 enum BufferSource {
     Index(Arc<ChunkIndex>),
     Meta(Arc<ChunkMeta>),
+    Diff(Arc<ChunkDiff>),
 }
 
 impl BufferSource {
@@ -81,6 +103,23 @@ impl BufferSource {
             (Self::Meta(meta), ArrayKind::LineEnds) => {
                 (meta.line_ends.as_ptr() as *mut c_void, meta.line_ends.len())
             }
+            (Self::Meta(meta), ArrayKind::Hashes) => {
+                (meta.hashes.as_ptr() as *mut c_void, meta.hashes.len())
+            }
+            (Self::Diff(diff), ArrayKind::DiffAdded) => {
+                (diff.added.as_ptr() as *mut c_void, diff.added.len())
+            }
+            (Self::Diff(diff), ArrayKind::DiffRemoved) => {
+                (diff.removed.as_ptr() as *mut c_void, diff.removed.len())
+            }
+            (Self::Diff(diff), ArrayKind::DiffUnchangedOld) => (
+                diff.unchanged_old.as_ptr() as *mut c_void,
+                diff.unchanged_old.len(),
+            ),
+            (Self::Diff(diff), ArrayKind::DiffUnchangedNew) => (
+                diff.unchanged_new.as_ptr() as *mut c_void,
+                diff.unchanged_new.len(),
+            ),
             _ => unreachable!("mismatched BufferSource and ArrayKind"),
         }
     }
@@ -110,6 +149,17 @@ impl BufferView {
 
     fn from_meta(meta: Arc<ChunkMeta>, kind: ArrayKind) -> Self {
         let source = BufferSource::Meta(meta);
+        let (_, count) = source.ptr_and_len(kind);
+        let itemsize = kind.itemsize();
+        Self {
+            source,
+            kind,
+            shape_strides: Box::new([count as isize, itemsize]),
+        }
+    }
+
+    fn from_diff(diff: Arc<ChunkDiff>, kind: ArrayKind) -> Self {
+        let source = BufferSource::Diff(diff);
         let (_, count) = source.ptr_and_len(kind);
         let itemsize = kind.itemsize();
         Self {
@@ -292,6 +342,13 @@ impl ChunkResult {
         self.meta
             .as_ref()
             .map(|m| BufferView::from_meta(Arc::clone(m), ArrayKind::LineEnds))
+    }
+
+    #[getter]
+    fn hashes(&self) -> Option<BufferView> {
+        self.meta
+            .as_ref()
+            .map(|m| BufferView::from_meta(Arc::clone(m), ArrayKind::Hashes))
     }
 
     #[getter]
@@ -688,14 +745,71 @@ fn chunk_files(
     Ok(out)
 }
 
+/// Zero-copy incremental diff result exposing read-only `uint32` PEP 3118 views.
+#[pyclass(frozen)]
+pub struct ChunkDiffResult {
+    diff: Arc<ChunkDiff>,
+}
+
+#[pymethods]
+impl ChunkDiffResult {
+    #[getter]
+    fn added(&self) -> BufferView {
+        BufferView::from_diff(Arc::clone(&self.diff), ArrayKind::DiffAdded)
+    }
+
+    #[getter]
+    fn removed(&self) -> BufferView {
+        BufferView::from_diff(Arc::clone(&self.diff), ArrayKind::DiffRemoved)
+    }
+
+    #[getter]
+    fn unchanged_old(&self) -> BufferView {
+        BufferView::from_diff(Arc::clone(&self.diff), ArrayKind::DiffUnchangedOld)
+    }
+
+    #[getter]
+    fn unchanged_new(&self) -> BufferView {
+        BufferView::from_diff(Arc::clone(&self.diff), ArrayKind::DiffUnchangedNew)
+    }
+}
+
+fn extract_u64_hashes(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<u64>> {
+    if let Ok(buf) = PyBuffer::<u64>::get(obj) {
+        if let Some(slice) = buf.as_slice(py) {
+            return Ok(slice.iter().map(|cell| cell.get()).collect());
+        }
+        return buf.to_vec(py);
+    }
+    obj.extract::<Vec<u64>>()
+}
+
+/// Computes an incremental multiset diff between two `uint64` hash sequences
+/// (accepts `BufferView`, `memoryview`, `numpy.ndarray`, or `Sequence[int]`).
+#[pyfunction]
+fn diff_chunks(
+    py: Python<'_>,
+    old_hashes: &Bound<'_, PyAny>,
+    new_hashes: &Bound<'_, PyAny>,
+) -> PyResult<ChunkDiffResult> {
+    let old_vec = extract_u64_hashes(py, old_hashes)?;
+    let new_vec = extract_u64_hashes(py, new_hashes)?;
+    let diff = py.allow_threads(|| core_diff_chunks(&old_vec, &new_vec));
+    Ok(ChunkDiffResult {
+        diff: Arc::new(diff),
+    })
+}
+
 #[pymodule]
 fn rustchunk(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BufferView>()?;
     m.add_class::<ChunkResult>()?;
+    m.add_class::<ChunkDiffResult>()?;
     m.add_class::<FileChunkResult>()?;
     m.add_function(wrap_pyfunction!(chunk_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_text, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_text_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_files, m)?)?;
+    m.add_function(wrap_pyfunction!(diff_chunks, m)?)?;
     Ok(())
 }

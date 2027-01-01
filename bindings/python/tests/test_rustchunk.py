@@ -342,3 +342,35 @@ def test_structural_metadata_opt_in(tmp_path: Path) -> None:
     assert chunks.parent_symbols == ["Calc"]
     assert list(memoryview(chunks.line_starts)) == [1]
     assert list(memoryview(chunks.line_ends)) == [3]
+
+
+def test_chunk_hashes_and_diff_chunks() -> None:
+    no_meta = rustchunk.chunk_offsets(b"hello world\n", mode="text")
+    assert no_meta.hashes is None
+
+    old_src = b"def alpha():\n    return 1\n\ndef beta():\n    return 2\n"
+    new_src = b"# prepended comment\ndef alpha():\n    return 1\n\ndef beta():\n    return 2\n\ndef gamma():\n    return 3\n"
+    old_res = rustchunk.chunk_offsets(
+        old_src, max_tokens=10, min_tokens=0, mode="python", include_metadata=True
+    )
+    new_res = rustchunk.chunk_offsets(
+        new_src, max_tokens=10, min_tokens=0, mode="python", include_metadata=True
+    )
+
+    mv_old = memoryview(old_res.hashes)
+    mv_new = memoryview(new_res.hashes)
+    assert mv_old.readonly is True and mv_old.format == "Q"
+    assert len(mv_old) == len(old_res)
+    if HAS_NUMPY:
+        arr = np.asarray(old_res.hashes)
+        assert arr.dtype == np.uint64 and arr.flags.writeable is False
+
+    # Line-shift stability: alpha and beta hashes remain unchanged after prepending a comment.
+    diff_buf = rustchunk.diff_chunks(old_res.hashes, new_res.hashes)
+    diff_list = rustchunk.diff_chunks(list(mv_old), list(mv_new))
+    assert list(memoryview(diff_buf.unchanged_old)) == list(memoryview(diff_list.unchanged_old))
+    assert list(memoryview(diff_buf.added)) == list(memoryview(diff_list.added))
+    assert list(memoryview(diff_buf.removed)) == list(memoryview(diff_list.removed))
+    assert len(memoryview(diff_buf.unchanged_old)) == 2
+    assert len(memoryview(diff_buf.added)) >= 1
+    assert len(memoryview(diff_buf.removed)) == 0

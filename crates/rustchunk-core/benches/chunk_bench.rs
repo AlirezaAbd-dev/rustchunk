@@ -108,11 +108,36 @@ fn bench_oversized_prose(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_compute_chunk_hashes(c: &mut Criterion) {
+    let unit = "# عنوان بخش\n\nاین یک متن آزمایشی فارسی و انگلیسی برای بررسی سرعت پردازش کاراکترهای چندبایتی UTF-8 در موتور Chunker است. Fast zero-copy scanning.\n\n";
+    let data = unit.repeat(6_000);
+    let bytes = data.as_bytes();
+    let cfg = ChunkConfig::default();
+    let splitter = TextSplitter::new(true, cfg);
+    let mut raw = ChunkIndex::new();
+    let mut merged = ChunkIndex::new();
+    splitter.split_into(bytes, &FastBenchSizer, &mut raw);
+    merge_spans(&raw, &cfg, &mut merged);
+
+    let mut group = c.benchmark_group("compute_chunk_hashes");
+    group.throughput(Throughput::Bytes(bytes.len() as u64));
+    group.bench_function("xxh3_english_persian_md", |b| {
+        b.iter(|| {
+            black_box(rustchunk_core::compute_chunk_hashes(
+                black_box(bytes),
+                &merged,
+            ))
+        });
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_english_markdown,
     bench_multilingual_persian,
     bench_oversized_prose,
-    bench_soa_merge
+    bench_soa_merge,
+    bench_compute_chunk_hashes
 );
 criterion_main!(benches);

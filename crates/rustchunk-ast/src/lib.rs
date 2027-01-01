@@ -29,7 +29,9 @@
 use std::cell::RefCell;
 
 use rustchunk_core::merge::merge_spans;
-use rustchunk_core::metadata::{attach_symbol_spans, compute_line_numbers, ChunkMeta, SymbolSpan};
+use rustchunk_core::metadata::{
+    attach_symbol_spans, compute_chunk_hashes, compute_line_numbers, ChunkMeta, SymbolSpan,
+};
 use rustchunk_core::text::TextSplitter;
 use rustchunk_core::{
     validate_input_len, ChunkConfig, ChunkError, ChunkIndex, ChunkKind, PreparedSizer, Splitter,
@@ -287,6 +289,7 @@ impl AstSplitter {
         let mut meta = ChunkMeta::new();
         compute_line_numbers(input, &merged, &mut meta);
         attach_symbol_spans(&symbols, &merged, &mut meta);
+        meta.hashes = compute_chunk_hashes(input, &merged);
 
         Ok((merged, meta))
     }

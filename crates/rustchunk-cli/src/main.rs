@@ -274,6 +274,9 @@ fn main() -> io::Result<()> {
                                         ",\"line_start\":{},\"line_end\":{}",
                                         m.line_starts[i], m.line_ends[i]
                                     )?;
+                                    if let Some(h) = m.hash(i) {
+                                        write!(out, ",\"hash\":\"{:016x}\"", h)?;
+                                    }
                                     if let Some(sym) = m.symbol(i) {
                                         out.write_all(b",\"symbol\":")?;
                                         write_json_escaped(&mut out, sym)?;

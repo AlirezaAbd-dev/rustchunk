@@ -22,6 +22,14 @@ export type TypedArray =
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
+/** Zero-copy incremental diff result exposing `Uint32Array` index columns. */
+export interface ChunkDiffResult {
+  added: Uint32Array
+  removed: Uint32Array
+  unchangedOld: Uint32Array
+  unchangedNew: Uint32Array
+}
+
 /** Asynchronous batch-parallel file chunking using rustchunk's hybrid I/O + Rayon pipeline. */
 export declare function chunkFiles(paths: Array<string>, options?: ChunkOptions | undefined | null): Promise<Array<FileChunkResult>>
 
@@ -68,6 +76,7 @@ export interface ChunkResult {
   kinds: Uint8Array
   lineStarts?: Uint32Array
   lineEnds?: Uint32Array
+  hashes?: BigUint64Array
   symbols?: Array<string | undefined | null>
   parentSymbols?: Array<string | undefined | null>
   headingPaths?: Array<Array<string>>
@@ -75,6 +84,9 @@ export interface ChunkResult {
 
 /** Synchronous chunking returning UTF-8 string slices. */
 export declare function chunkTextSync(input: string | Buffer | Uint8Array, options?: ChunkOptions | undefined | null): Array<string>
+
+/** Computes an incremental multiset diff between two sequences of 64-bit `xxh3` chunk hashes. */
+export declare function diffChunks(oldHashes: BigUint64Array | Array<bigint>, newHashes: BigUint64Array | Array<bigint>): ChunkDiffResult
 
 /** Per-file chunking result returned by `chunkFiles`. */
 export interface FileChunkResult {
@@ -99,6 +111,7 @@ export interface FileTextChunkResult {
   length: number
   lineStarts?: Uint32Array
   lineEnds?: Uint32Array
+  hashes?: BigUint64Array
   symbols?: Array<string | undefined | null>
   parentSymbols?: Array<string | undefined | null>
   headingPaths?: Array<Array<string>>

@@ -182,6 +182,22 @@ fn cli_metadata_jsonl_flag() {
     let py_str = String::from_utf8(py_out.stdout).unwrap();
     assert!(py_str.contains("\"symbol\":\"add\""));
     assert!(py_str.contains("\"parent_symbol\":\"Calc\""));
+    assert!(!default_str.contains("\"hash\":"));
+
+    // Verify 16-char lowercase hex hash field on --metadata JSONL.
+    let hash_prefix = "\"hash\":\"";
+    let pos = py_str
+        .find(hash_prefix)
+        .expect("missing hash field in jsonl");
+    let hex = &py_str[pos + hash_prefix.len()..pos + hash_prefix.len() + 16];
+    assert!(
+        hex.len() == 16
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "expected 16-char lowercase hex hash, got {hex:?}"
+    );
+    assert_eq!(py_str.as_bytes()[pos + hash_prefix.len() + 16], b'"');
 
     let _ = std::fs::remove_dir_all(&dir);
 }

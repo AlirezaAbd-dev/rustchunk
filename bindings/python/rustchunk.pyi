@@ -1,4 +1,4 @@
-from collections.abc import Buffer
+from collections.abc import Buffer, Sequence
 from typing import Literal
 
 TokenizerKind = Literal["heuristic", "cl100k", "o200k"]
@@ -46,6 +46,8 @@ class ChunkResult:
     def line_starts(self) -> BufferView | None: ...
     @property
     def line_ends(self) -> BufferView | None: ...
+    @property
+    def hashes(self) -> BufferView | None: ...
     @property
     def symbols(self) -> list[str | None] | None: ...
     @property
@@ -108,4 +110,22 @@ def chunk_files(
     include_metadata: bool = False,
 ) -> list[FileChunkResult]:
     """Batch-first parallel file chunking returning per-file `FileChunkResult` objects."""
+    ...
+
+class ChunkDiffResult:
+    """Zero-copy incremental chunk diff exposing read-only uint32 Buffer Protocol views."""
+    @property
+    def added(self) -> BufferView: ...
+    @property
+    def removed(self) -> BufferView: ...
+    @property
+    def unchanged_old(self) -> BufferView: ...
+    @property
+    def unchanged_new(self) -> BufferView: ...
+
+def diff_chunks(
+    old_hashes: Buffer | Sequence[int],
+    new_hashes: Buffer | Sequence[int],
+) -> ChunkDiffResult:
+    """Compute a multiset incremental diff between two sequences of uint64 chunk hashes."""
     ...

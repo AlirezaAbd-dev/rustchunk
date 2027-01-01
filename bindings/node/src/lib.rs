@@ -11,7 +11,8 @@ use rustchunk_core::parallel::{
 };
 use rustchunk_core::text::TextSplitter;
 use rustchunk_core::{
-    chunk_bytes, ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, Splitter, TokenSizer,
+    chunk_bytes, diff_chunks as core_diff_chunks, ChunkConfig, ChunkError, ChunkIndex, ChunkMeta,
+    Splitter, TokenSizer,
 };
 use rustchunk_token::FastSimdEstimator;
 
@@ -37,6 +38,7 @@ pub struct ChunkResult {
     pub kinds: Uint8Array,
     pub line_starts: Option<Uint32Array>,
     pub line_ends: Option<Uint32Array>,
+    pub hashes: Option<BigUint64Array>,
     pub symbols: Option<Vec<Option<String>>>,
     pub parent_symbols: Option<Vec<Option<String>>>,
     pub heading_paths: Option<Vec<Vec<String>>>,
@@ -45,6 +47,7 @@ pub struct ChunkResult {
 type ConvertedMeta = (
     Option<Uint32Array>,
     Option<Uint32Array>,
+    Option<BigUint64Array>,
     Option<Vec<Option<String>>>,
     Option<Vec<Option<String>>>,
     Option<Vec<Vec<String>>>,
@@ -52,7 +55,7 @@ type ConvertedMeta = (
 
 fn convert_meta(meta: Option<ChunkMeta>, len: usize) -> ConvertedMeta {
     match meta {
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
         Some(m) => {
             let symbols: Vec<Option<String>> =
                 (0..len).map(|i| m.symbol(i).map(str::to_owned)).collect();
@@ -65,6 +68,7 @@ fn convert_meta(meta: Option<ChunkMeta>, len: usize) -> ConvertedMeta {
             (
                 Some(Uint32Array::new(m.line_starts)),
                 Some(Uint32Array::new(m.line_ends)),
+                Some(BigUint64Array::new(m.hashes)),
                 Some(symbols),
                 Some(parent_symbols),
                 Some(heading_paths),
@@ -82,6 +86,7 @@ impl ChunkResult {
             kinds: Uint8Array::new(index.kinds),
             line_starts: None,
             line_ends: None,
+            hashes: None,
             symbols: None,
             parent_symbols: None,
             heading_paths: None,
@@ -90,7 +95,7 @@ impl ChunkResult {
 
     fn from_index_and_meta(index: ChunkIndex, meta: Option<ChunkMeta>) -> Self {
         let len = index.len();
-        let (line_starts, line_ends, symbols, parent_symbols, heading_paths) =
+        let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths) =
             convert_meta(meta, len);
         Self {
             starts: Uint32Array::new(index.starts),
@@ -99,6 +104,7 @@ impl ChunkResult {
             kinds: Uint8Array::new(index.kinds),
             line_starts,
             line_ends,
+            hashes,
             symbols,
             parent_symbols,
             heading_paths,
@@ -129,9 +135,56 @@ pub struct FileTextChunkResult {
     pub length: u32,
     pub line_starts: Option<Uint32Array>,
     pub line_ends: Option<Uint32Array>,
+    pub hashes: Option<BigUint64Array>,
     pub symbols: Option<Vec<Option<String>>>,
     pub parent_symbols: Option<Vec<Option<String>>>,
     pub heading_paths: Option<Vec<Vec<String>>>,
+}
+
+/// Zero-copy incremental diff result exposing `Uint32Array` index columns.
+#[napi(object)]
+pub struct ChunkDiffResult {
+    pub added: Uint32Array,
+    pub removed: Uint32Array,
+    pub unchanged_old: Uint32Array,
+    pub unchanged_new: Uint32Array,
+}
+
+fn bigint_list_to_u64(input: Either<BigUint64Array, Vec<BigInt>>) -> Result<Vec<u64>> {
+    match input {
+        Either::A(arr) => Ok(arr.as_ref().to_vec()),
+        Either::B(list) => {
+            let mut out = Vec::with_capacity(list.len());
+            for bi in list {
+                let (signed, val, lossless) = bi.get_u64();
+                if signed || !lossless {
+                    return Err(Error::new(
+                        Status::InvalidArg,
+                        "chunk hashes must be unsigned 64-bit integers (0..=2^64-1)",
+                    ));
+                }
+                out.push(val);
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Computes an incremental multiset diff between two sequences of 64-bit `xxh3` chunk hashes.
+#[napi]
+pub fn diff_chunks(
+    old_hashes: Either<BigUint64Array, Vec<BigInt>>,
+    new_hashes: Either<BigUint64Array, Vec<BigInt>>,
+) -> Result<ChunkDiffResult> {
+    let old_vec = bigint_list_to_u64(old_hashes)?;
+    let new_vec = bigint_list_to_u64(new_hashes)?;
+    let diff = core_diff_chunks(&old_vec, &new_vec);
+    Ok(ChunkDiffResult {
+        added: Uint32Array::new(diff.added),
+        removed: Uint32Array::new(diff.removed),
+        unchanged_old: Uint32Array::new(diff.unchanged_old),
+        unchanged_new: Uint32Array::new(diff.unchanged_new),
+    })
 }
 
 fn validate_config(options: Option<&ChunkOptions>) -> Result<ChunkConfig> {
@@ -716,7 +769,7 @@ impl Task for ChunkFilesTextTask {
             .into_iter()
             .map(|(path, chunks, idx, meta)| {
                 let length = idx.len() as u32;
-                let (line_starts, line_ends, symbols, parent_symbols, heading_paths) =
+                let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths) =
                     convert_meta(meta, idx.len());
                 FileTextChunkResult {
                     path,
@@ -728,6 +781,7 @@ impl Task for ChunkFilesTextTask {
                     length,
                     line_starts,
                     line_ends,
+                    hashes,
                     symbols,
                     parent_symbols,
                     heading_paths,
