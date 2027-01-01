@@ -432,6 +432,7 @@ name = "rustchunk-py"
 version = "0.2.1"
 dependencies = [
  "pyo3",
+ "rayon",
  "rustchunk-ast",
  "rustchunk-core",
  "rustchunk-token",

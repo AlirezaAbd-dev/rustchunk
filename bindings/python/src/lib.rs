@@ -7,12 +7,15 @@ use pyo3::exceptions::{PyBufferError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString};
+use rayon::prelude::*;
 use rustchunk_ast::{AstLanguage, AstSplitter};
-use rustchunk_core::io::IoError;
+use rustchunk_core::io::{load_file, IoError, ReusableBuffer, MMAP_THRESHOLD};
 use rustchunk_core::merge::merge_spans;
-use rustchunk_core::parallel::{chunk_files_parallel, chunk_large_slice_parallel};
+use rustchunk_core::parallel::{
+    chunk_files_parallel, chunk_large_slice_parallel, chunk_large_slice_parallel_with_metadata,
+};
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
+use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, Splitter, TokenSizer};
 use rustchunk_token::FastSimdEstimator;
 
 #[derive(Copy, Clone, Debug)]
@@ -21,13 +24,17 @@ enum ArrayKind {
     Ends,
     TokenLens,
     Kinds,
+    LineStarts,
+    LineEnds,
 }
 
 impl ArrayKind {
     #[inline]
     fn itemsize(self) -> isize {
         match self {
-            Self::Starts | Self::Ends => std::mem::size_of::<u32>() as isize,
+            Self::Starts | Self::Ends | Self::LineStarts | Self::LineEnds => {
+                std::mem::size_of::<u32>() as isize
+            }
             Self::TokenLens => std::mem::size_of::<u16>() as isize,
             Self::Kinds => std::mem::size_of::<u8>() as isize,
         }
@@ -36,41 +43,77 @@ impl ArrayKind {
     #[inline]
     fn format_cstr(self) -> *const c_char {
         match self {
-            Self::Starts | Self::Ends => b"I\0".as_ptr() as *const c_char,
+            Self::Starts | Self::Ends | Self::LineStarts | Self::LineEnds => {
+                b"I\0".as_ptr() as *const c_char
+            }
             Self::TokenLens => b"H\0".as_ptr() as *const c_char,
             Self::Kinds => b"B\0".as_ptr() as *const c_char,
         }
     }
+}
 
+enum BufferSource {
+    Index(Arc<ChunkIndex>),
+    Meta(Arc<ChunkMeta>),
+}
+
+impl BufferSource {
     #[inline]
-    fn ptr_and_len(self, index: &ChunkIndex) -> (*mut c_void, usize) {
-        match self {
-            Self::Starts => (index.starts.as_ptr() as *mut c_void, index.starts.len()),
-            Self::Ends => (index.ends.as_ptr() as *mut c_void, index.ends.len()),
-            Self::TokenLens => (
+    fn ptr_and_len(&self, kind: ArrayKind) -> (*mut c_void, usize) {
+        match (self, kind) {
+            (Self::Index(index), ArrayKind::Starts) => {
+                (index.starts.as_ptr() as *mut c_void, index.starts.len())
+            }
+            (Self::Index(index), ArrayKind::Ends) => {
+                (index.ends.as_ptr() as *mut c_void, index.ends.len())
+            }
+            (Self::Index(index), ArrayKind::TokenLens) => (
                 index.token_lens.as_ptr() as *mut c_void,
                 index.token_lens.len(),
             ),
-            Self::Kinds => (index.kinds.as_ptr() as *mut c_void, index.kinds.len()),
+            (Self::Index(index), ArrayKind::Kinds) => {
+                (index.kinds.as_ptr() as *mut c_void, index.kinds.len())
+            }
+            (Self::Meta(meta), ArrayKind::LineStarts) => (
+                meta.line_starts.as_ptr() as *mut c_void,
+                meta.line_starts.len(),
+            ),
+            (Self::Meta(meta), ArrayKind::LineEnds) => {
+                (meta.line_ends.as_ptr() as *mut c_void, meta.line_ends.len())
+            }
+            _ => unreachable!("mismatched BufferSource and ArrayKind"),
         }
     }
 }
 
-/// Zero-copy read-only Python Buffer Protocol view over a single SoA column of `ChunkIndex`.
+/// Zero-copy read-only Python Buffer Protocol view over a single SoA column of `ChunkIndex`
+/// or `ChunkMeta`.
 #[pyclass(frozen)]
 pub struct BufferView {
-    index: Arc<ChunkIndex>,
+    source: BufferSource,
     kind: ArrayKind,
     // Heap-boxed so shape & strides pointers stay valid for the lifetime of this object.
     shape_strides: Box<[isize; 2]>,
 }
 
 impl BufferView {
-    fn new(index: Arc<ChunkIndex>, kind: ArrayKind) -> Self {
-        let (_, count) = kind.ptr_and_len(&index);
+    fn from_index(index: Arc<ChunkIndex>, kind: ArrayKind) -> Self {
+        let source = BufferSource::Index(index);
+        let (_, count) = source.ptr_and_len(kind);
         let itemsize = kind.itemsize();
         Self {
-            index,
+            source,
+            kind,
+            shape_strides: Box::new([count as isize, itemsize]),
+        }
+    }
+
+    fn from_meta(meta: Arc<ChunkMeta>, kind: ArrayKind) -> Self {
+        let source = BufferSource::Meta(meta);
+        let (_, count) = source.ptr_and_len(kind);
+        let itemsize = kind.itemsize();
+        Self {
+            source,
             kind,
             shape_strides: Box::new([count as isize, itemsize]),
         }
@@ -80,7 +123,7 @@ impl BufferView {
 #[pymethods]
 impl BufferView {
     fn __len__(&self) -> usize {
-        self.kind.ptr_and_len(&self.index).1
+        self.source.ptr_and_len(self.kind).1
     }
 
     /// Exports a read-only 1D contiguous buffer view following PEP 3118 / Stable ABI (abi3-py311).
@@ -100,11 +143,11 @@ impl BufferView {
             return Err(PyBufferError::new_err("buffer is read-only"));
         }
 
-        let (buf_ptr, count) = slf.kind.ptr_and_len(&slf.index);
+        let (buf_ptr, count) = slf.source.ptr_and_len(slf.kind);
         let itemsize = slf.kind.itemsize();
         let byte_len = (count as isize) * itemsize;
 
-        // SAFETY: `view` was verified non-null above. `slf.index` is held alive by `view.obj`
+        // SAFETY: `view` was verified non-null above. `slf.source` is held alive by `view.obj`
         // (whose refcount is incremented below), and `slf.shape_strides` is heap-boxed inside
         // `slf` so both pointers remain valid until `__releasebuffer__` / `Py_DECREF(view.obj)`.
         unsafe {
@@ -137,16 +180,26 @@ impl BufferView {
     unsafe fn __releasebuffer__(&self, _view: *mut ffi::Py_buffer) {}
 }
 
-/// Zero-copy chunk index exposing read-only `starts`, `ends`, `token_lens`, and `kinds` buffers.
+/// Zero-copy chunk index exposing read-only `starts`, `ends`, `token_lens`, and `kinds` buffers,
+/// plus optional structural metadata views when `include_metadata=True`.
 #[pyclass(frozen)]
 pub struct ChunkResult {
     index: Arc<ChunkIndex>,
+    meta: Option<Arc<ChunkMeta>>,
 }
 
 impl ChunkResult {
     fn from_index(index: ChunkIndex) -> Self {
         Self {
             index: Arc::new(index),
+            meta: None,
+        }
+    }
+
+    fn from_index_and_meta(index: ChunkIndex, meta: ChunkMeta) -> Self {
+        Self {
+            index: Arc::new(index),
+            meta: Some(Arc::new(meta)),
         }
     }
 }
@@ -209,22 +262,70 @@ fn build_py_bytes_list<'py>(
 impl ChunkResult {
     #[getter]
     fn starts(&self) -> BufferView {
-        BufferView::new(Arc::clone(&self.index), ArrayKind::Starts)
+        BufferView::from_index(Arc::clone(&self.index), ArrayKind::Starts)
     }
 
     #[getter]
     fn ends(&self) -> BufferView {
-        BufferView::new(Arc::clone(&self.index), ArrayKind::Ends)
+        BufferView::from_index(Arc::clone(&self.index), ArrayKind::Ends)
     }
 
     #[getter]
     fn token_lens(&self) -> BufferView {
-        BufferView::new(Arc::clone(&self.index), ArrayKind::TokenLens)
+        BufferView::from_index(Arc::clone(&self.index), ArrayKind::TokenLens)
     }
 
     #[getter]
     fn kinds(&self) -> BufferView {
-        BufferView::new(Arc::clone(&self.index), ArrayKind::Kinds)
+        BufferView::from_index(Arc::clone(&self.index), ArrayKind::Kinds)
+    }
+
+    #[getter]
+    fn line_starts(&self) -> Option<BufferView> {
+        self.meta
+            .as_ref()
+            .map(|m| BufferView::from_meta(Arc::clone(m), ArrayKind::LineStarts))
+    }
+
+    #[getter]
+    fn line_ends(&self) -> Option<BufferView> {
+        self.meta
+            .as_ref()
+            .map(|m| BufferView::from_meta(Arc::clone(m), ArrayKind::LineEnds))
+    }
+
+    #[getter]
+    fn symbols(&self) -> Option<Vec<Option<String>>> {
+        let meta = self.meta.as_ref()?;
+        let n = self.index.len();
+        Some((0..n).map(|i| meta.symbol(i).map(str::to_owned)).collect())
+    }
+
+    #[getter]
+    fn parent_symbols(&self) -> Option<Vec<Option<String>>> {
+        let meta = self.meta.as_ref()?;
+        let n = self.index.len();
+        Some(
+            (0..n)
+                .map(|i| meta.parent_symbol(i).map(str::to_owned))
+                .collect(),
+        )
+    }
+
+    #[getter]
+    fn heading_paths(&self) -> Option<Vec<Vec<String>>> {
+        let meta = self.meta.as_ref()?;
+        let n = self.index.len();
+        Some(
+            (0..n)
+                .map(|i| {
+                    meta.heading_path(i)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .collect(),
+        )
     }
 
     fn __len__(&self) -> usize {
@@ -288,6 +389,7 @@ pub struct FileChunkResult {
     #[pyo3(get)]
     bytes: usize,
     index: Arc<ChunkIndex>,
+    meta: Option<Arc<ChunkMeta>>,
 }
 
 #[pymethods]
@@ -296,6 +398,7 @@ impl FileChunkResult {
     fn chunks(&self) -> ChunkResult {
         ChunkResult {
             index: Arc::clone(&self.index),
+            meta: self.meta.as_ref().map(Arc::clone),
         }
     }
 }
@@ -394,10 +497,42 @@ fn run_chunk(
     Ok(merged)
 }
 
+fn run_chunk_with_metadata(
+    bytes: &[u8],
+    config: ChunkConfig,
+    mode: &str,
+    sizer: &dyn TokenSizer,
+) -> PyResult<(ChunkIndex, ChunkMeta)> {
+    rustchunk_core::validate_input_len(bytes.len()).map_err(map_chunk_error)?;
+    match mode {
+        "text" => {
+            let sp = TextSplitter::new(false, config);
+            chunk_large_slice_parallel_with_metadata(bytes, &sp, sizer, &config)
+                .map_err(map_chunk_error)
+        }
+        "markdown" => {
+            let sp = TextSplitter::new(true, config);
+            chunk_large_slice_parallel_with_metadata(bytes, &sp, sizer, &config)
+                .map_err(map_chunk_error)
+        }
+        other => {
+            if let Some(lang) = AstLanguage::from_name(other) {
+                AstSplitter::new(lang, config)
+                    .split_with_metadata(bytes, &config, sizer)
+                    .map_err(map_chunk_error)
+            } else {
+                Err(PyValueError::new_err(format!("unsupported mode: {other}")))
+            }
+        }
+    }
+}
+
 /// Zero-copy offset API: returns a `ChunkResult` exposing read-only Buffer Protocol views
 /// (`starts`, `ends`, `token_lens`, `kinds`) usable with `memoryview` and `np.asarray`.
+/// When `include_metadata=True`, also populates `line_starts`, `line_ends`, `symbols`,
+/// `parent_symbols`, and `heading_paths`.
 #[pyfunction]
-#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic"))]
+#[pyo3(signature = (data, max_tokens=512, overlap=0, min_tokens=32, mode="markdown", tokenizer="heuristic", include_metadata=false))]
 fn chunk_offsets(
     py: Python<'_>,
     data: &[u8],
@@ -406,11 +541,18 @@ fn chunk_offsets(
     min_tokens: u16,
     mode: &str,
     tokenizer: &str,
+    include_metadata: bool,
 ) -> PyResult<ChunkResult> {
     let cfg = validate_config(max_tokens, overlap, min_tokens)?;
     let sizer = build_sizer(tokenizer)?;
-    let idx = py.allow_threads(|| run_chunk(data, cfg, mode, sizer.as_ref()))?;
-    Ok(ChunkResult::from_index(idx))
+    if include_metadata {
+        let (idx, meta) =
+            py.allow_threads(|| run_chunk_with_metadata(data, cfg, mode, sizer.as_ref()))?;
+        Ok(ChunkResult::from_index_and_meta(idx, meta))
+    } else {
+        let idx = py.allow_threads(|| run_chunk(data, cfg, mode, sizer.as_ref()))?;
+        Ok(ChunkResult::from_index(idx))
+    }
 }
 
 /// Drop-in compatibility API returning Python strings for each chunk.
@@ -453,8 +595,9 @@ fn chunk_text_bytes<'py>(
 
 /// Batch-first parallel file chunking with GIL released across all Rayon workers.
 /// Returns a `FileChunkResult` per input path containing zero-copy chunk offsets.
+/// When `include_metadata=True`, also populates line numbers, heading breadcrumbs, and AST symbols.
 #[pyfunction]
-#[pyo3(signature = (paths, max_tokens=512, overlap=0, min_tokens=32, tokenizer="heuristic"))]
+#[pyo3(signature = (paths, max_tokens=512, overlap=0, min_tokens=32, tokenizer="heuristic", include_metadata=false))]
 fn chunk_files(
     py: Python<'_>,
     paths: Vec<String>,
@@ -462,10 +605,60 @@ fn chunk_files(
     overlap: u16,
     min_tokens: u16,
     tokenizer: &str,
+    include_metadata: bool,
 ) -> PyResult<Vec<FileChunkResult>> {
     let cfg = validate_config(max_tokens, overlap, min_tokens)?;
     let sizer = build_sizer(tokenizer)?;
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+
+    if include_metadata {
+        let results: Vec<Result<(PathBuf, usize, ChunkIndex, ChunkMeta), ChunkError>> = py
+            .allow_threads(|| {
+                pb.par_iter()
+                    .map_init(
+                        || ReusableBuffer::with_capacity(MMAP_THRESHOLD as usize),
+                        |buf, path| {
+                            let view = load_file(path, buf)?;
+                            let bytes = view.len();
+                            let (idx, meta) =
+                                if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                                    if let Some(lang) = AstLanguage::from_extension(ext) {
+                                        AstSplitter::new(lang, cfg).split_with_metadata(
+                                            &view,
+                                            &cfg,
+                                            sizer.as_ref(),
+                                        )?
+                                    } else if ext.eq_ignore_ascii_case("md")
+                                        || ext.eq_ignore_ascii_case("markdown")
+                                    {
+                                        TextSplitter::new(true, cfg)
+                                            .split_with_metadata(&view, sizer.as_ref())?
+                                    } else {
+                                        TextSplitter::new(false, cfg)
+                                            .split_with_metadata(&view, sizer.as_ref())?
+                                    }
+                                } else {
+                                    TextSplitter::new(false, cfg)
+                                        .split_with_metadata(&view, sizer.as_ref())?
+                                };
+                            Ok((path.clone(), bytes, idx, meta))
+                        },
+                    )
+                    .collect()
+            });
+
+        let mut out = Vec::with_capacity(results.len());
+        for r in results {
+            let (path, bytes, idx, meta) = r.map_err(map_chunk_error)?;
+            out.push(FileChunkResult {
+                path: path.to_string_lossy().into_owned(),
+                bytes,
+                index: Arc::new(idx),
+                meta: Some(Arc::new(meta)),
+            });
+        }
+        return Ok(out);
+    }
 
     let results = py.allow_threads(|| {
         chunk_files_parallel(&pb, sizer.as_ref(), &cfg, true, |path: &Path| {
@@ -489,6 +682,7 @@ fn chunk_files(
             path: info.path.to_string_lossy().into_owned(),
             bytes: info.bytes,
             index: Arc::new(index),
+            meta: None,
         });
     }
     Ok(out)

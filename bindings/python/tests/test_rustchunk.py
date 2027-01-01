@@ -308,3 +308,37 @@ def test_oversized_multilingual_sentence_boundaries() -> None:
     chunks_cjk = rustchunk.chunk_text(cjk, max_tokens=16, overlap=0, min_tokens=0, mode="text")
     assert len(chunks_cjk) >= 2
     assert chunks_cjk[0].endswith(("。", "！", "？"))
+
+
+def test_structural_metadata_opt_in(tmp_path: Path) -> None:
+    md = b"# Top\n\n## Sub\n\nParagraph text here.\n"
+    no_meta = rustchunk.chunk_offsets(md, max_tokens=8, min_tokens=0, mode="markdown")
+    assert no_meta.line_starts is None
+    assert no_meta.line_ends is None
+    assert no_meta.symbols is None
+    assert no_meta.parent_symbols is None
+    assert no_meta.heading_paths is None
+
+    with_meta = rustchunk.chunk_offsets(
+        md, max_tokens=8, min_tokens=0, mode="markdown", include_metadata=True
+    )
+    mv_ls = memoryview(with_meta.line_starts)
+    mv_le = memoryview(with_meta.line_ends)
+    assert mv_ls.readonly is True and mv_ls.format == "I"
+    assert len(mv_ls) == len(with_meta)
+    assert len(mv_le) == len(with_meta)
+    assert all(1 <= ls <= le for ls, le in zip(mv_ls, mv_le))
+    if HAS_NUMPY:
+        arr = np.asarray(with_meta.line_ends)
+        assert arr.dtype == np.uint32 and arr.flags.writeable is False
+    assert ["Top", "Sub"] in with_meta.heading_paths
+
+    py_file = tmp_path / "calc.py"
+    py_file.write_text("class Calc:\n    def add(self, x, y):\n        return x + y\n", encoding="utf-8")
+    files_meta = rustchunk.chunk_files([str(py_file)], include_metadata=True)
+    assert len(files_meta) == 1
+    chunks = files_meta[0].chunks
+    assert chunks.symbols == ["add"]
+    assert chunks.parent_symbols == ["Calc"]
+    assert list(memoryview(chunks.line_starts)) == [1]
+    assert list(memoryview(chunks.line_ends)) == [3]

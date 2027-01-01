@@ -52,6 +52,14 @@ fn bench_multilingual_persian(c: &mut Criterion) {
             black_box(merged.len())
         });
     });
+    group.bench_function("english_persian_md_with_metadata", |b| {
+        b.iter(|| {
+            let (idx, meta) = splitter
+                .split_with_metadata(black_box(bytes), &FastBenchSizer)
+                .unwrap();
+            black_box((idx.len(), meta.len()))
+        });
+    });
     group.finish();
 }
 

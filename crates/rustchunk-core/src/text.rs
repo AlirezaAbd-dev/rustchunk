@@ -1,7 +1,9 @@
 use memchr::memchr;
 
+use crate::metadata::{compute_line_numbers, compute_markdown_headings, ChunkMeta};
 use crate::{
-    floor_utf8_boundary, ChunkConfig, ChunkIndex, ChunkKind, PreparedSizer, Splitter, TokenSizer,
+    chunk_bytes, floor_utf8_boundary, ChunkConfig, ChunkError, ChunkIndex, ChunkKind,
+    PreparedSizer, Splitter, TokenSizer,
 };
 
 /// Zero-regex Markdown / Plain-Text splitter using SIMD `memchr` newline scanning.
@@ -49,6 +51,23 @@ impl TextSplitter {
     #[inline]
     pub fn split_atomic(&self, input: &[u8], sizer: &dyn TokenSizer, out: &mut ChunkIndex) {
         self.split_into(input, sizer, out);
+    }
+
+    /// Splits `input` and computes opt-in [`ChunkMeta`] (line numbers and, for Markdown,
+    /// fence-aware heading breadcrumbs) without touching the default fast path.
+    pub fn split_with_metadata(
+        &self,
+        input: &[u8],
+        sizer: &dyn TokenSizer,
+    ) -> Result<(ChunkIndex, ChunkMeta), ChunkError> {
+        let mut out = ChunkIndex::new();
+        chunk_bytes(input, self, sizer, &self.config, &mut out)?;
+        let mut meta = ChunkMeta::new();
+        compute_line_numbers(input, &out, &mut meta);
+        if self.markdown {
+            compute_markdown_headings(input, &out, &mut meta);
+        }
+        Ok((out, meta))
     }
 
     fn push_span(

@@ -18,6 +18,7 @@ bpe = ["rustchunk-token/bpe"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
+rayon = "1"
 rustchunk-core = { version = "0.2.1", path = "../../crates/rustchunk-core" }
 rustchunk-token = { version = "0.2.1", path = "../../crates/rustchunk-token" }
 rustchunk-ast = { version = "0.2.1", path = "../../crates/rustchunk-ast" }

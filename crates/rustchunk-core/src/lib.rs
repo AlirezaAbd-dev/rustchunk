@@ -29,8 +29,11 @@
 
 pub mod io;
 pub mod merge;
+pub mod metadata;
 pub mod parallel;
 pub mod text;
+
+pub use metadata::{ChunkMeta, SymbolSpan, NO_META};
 
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

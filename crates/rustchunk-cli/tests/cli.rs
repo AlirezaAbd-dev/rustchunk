@@ -119,3 +119,69 @@ fn cli_ast_auto_and_code_modes_new_languages() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_metadata_jsonl_flag() {
+    let exe = env!("CARGO_BIN_EXE_rustchunk");
+    let dir = std::env::temp_dir().join(format!(
+        "rustchunk_cli_meta_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let md = dir.join("doc.md");
+    std::fs::write(&md, "# Title\n\n## Section\n\nHello world.\n").expect("write md");
+    let py = dir.join("app.py");
+    std::fs::write(
+        &py,
+        "class Calc:\n    def add(self, a, b):\n        return a + b\n",
+    )
+    .expect("write py");
+
+    // Default without --metadata must NOT emit line_start.
+    let default_out = Command::new(exe)
+        .arg(&md)
+        .args(["--format", "jsonl"])
+        .output()
+        .expect("run cli default");
+    assert!(default_out.status.success());
+    let default_str = String::from_utf8(default_out.stdout).unwrap();
+    assert!(!default_str.contains("line_start"));
+
+    // With --metadata on Markdown.
+    let md_out = Command::new(exe)
+        .arg(&md)
+        .args([
+            "--format",
+            "jsonl",
+            "--metadata",
+            "--max-tokens",
+            "6",
+            "--min-tokens",
+            "0",
+        ])
+        .output()
+        .expect("run cli md metadata");
+    assert!(md_out.status.success());
+    let md_str = String::from_utf8(md_out.stdout).unwrap();
+    assert!(md_str.contains("\"line_start\":"));
+    assert!(md_str.contains("\"line_end\":"));
+    assert!(md_str.contains("\"heading_path\":[\"Title\",\"Section\"]"));
+
+    // With --metadata on Python AST.
+    let py_out = Command::new(exe)
+        .arg(&py)
+        .args(["--format", "jsonl", "--metadata"])
+        .output()
+        .expect("run cli py metadata");
+    assert!(py_out.status.success());
+    let py_str = String::from_utf8(py_out.stdout).unwrap();
+    assert!(py_str.contains("\"symbol\":\"add\""));
+    assert!(py_str.contains("\"parent_symbol\":\"Calc\""));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
