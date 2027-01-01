@@ -18,6 +18,11 @@
 
 use rustchunk_core::TokenSizer;
 
+#[cfg(feature = "hf-tokenizer")]
+pub mod hf;
+#[cfg(feature = "hf-tokenizer")]
+pub use hf::HfTokenizerSizer;
+
 /// Ultra-fast zero-allocation token estimator operating directly on raw UTF-8 bytes.
 ///
 /// Uses a unified deterministic bitmask heuristic across all backends (AVX2, NEON, SWAR, scalar)

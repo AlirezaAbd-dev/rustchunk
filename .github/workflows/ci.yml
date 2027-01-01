@@ -29,9 +29,9 @@ jobs:
       matrix:
         include:
           - toolchain: "1.81.0"
-            check_cmd: cargo check -p rustchunk-core --lib && cargo check -p rustchunk-token --all-features --lib
+            check_cmd: cargo check -p rustchunk-core --lib && cargo check -p rustchunk-token --features bpe --lib
           - toolchain: "1.90.0"
-            check_cmd: cargo check -p rustchunk-ast --all-features --lib && cargo check -p rustchunk-cli --all-features --bins
+            check_cmd: cargo check -p rustchunk-token --all-features --lib && cargo check -p rustchunk-ast --all-features --lib && cargo check -p rustchunk-cli --all-features --bins
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -78,6 +78,44 @@ jobs:
           python -m pip install --no-index --find-links dist rustchunk
       - name: Run pytest
         run: pytest bindings/python/tests -v
+
+  node-test:
+    name: Node Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: bindings/node/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/node
+      - name: Install dependencies
+        working-directory: bindings/node
+        run: pnpm install --frozen-lockfile
+      - name: Build native addon
+        working-directory: bindings/node
+        run: pnpm run build
+      - name: Run Node tests
+        working-directory: bindings/node
+        run: pnpm test
+      - name: TypeScript check
+        working-directory: bindings/node
+        run: pnpm run typecheck
+      - name: Clippy
+        run: cargo clippy --manifest-path bindings/node/Cargo.toml --all-targets -- -D warnings
 
   package-check:
     name: Package & Wheel Check

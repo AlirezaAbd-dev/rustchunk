@@ -1,6 +1,6 @@
 [package]
 name = "rustchunk-py"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -13,11 +13,13 @@ name = "rustchunk"
 crate-type = ["cdylib"]
 
 [features]
-default = ["bpe"]
+default = ["bpe", "hf-tokenizer"]
 bpe = ["rustchunk-token/bpe"]
+hf-tokenizer = ["rustchunk-token/hf-tokenizer"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
-rustchunk-core = { version = "0.2.1", path = "../../crates/rustchunk-core" }
-rustchunk-token = { version = "0.2.1", path = "../../crates/rustchunk-token" }
-rustchunk-ast = { version = "0.2.1", path = "../../crates/rustchunk-ast" }
+rayon = "1"
+rustchunk-core = { version = "0.3.0", path = "../../crates/rustchunk-core" }
+rustchunk-token = { version = "0.3.0", path = "../../crates/rustchunk-token" }
+rustchunk-ast = { version = "0.3.0", path = "../../crates/rustchunk-ast" }

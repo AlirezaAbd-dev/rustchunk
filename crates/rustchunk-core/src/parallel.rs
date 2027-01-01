@@ -5,6 +5,10 @@ use rayon::prelude::*;
 
 use crate::io::{load_file, ReusableBuffer, MMAP_THRESHOLD};
 use crate::merge::merge_spans;
+use crate::metadata::{
+    compute_chunk_hashes, compute_line_numbers, compute_markdown_headings,
+    compute_markdown_table_headers, ChunkMeta,
+};
 use crate::text::TextSplitter;
 use crate::{validate_input_len, ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
 
@@ -53,8 +57,12 @@ where
                 let bytes = view.len();
                 validate_input_len(bytes)?;
                 let splitter = make_splitter(path);
-                splitter.split_into(&view, sizer, raw);
-                merge_spans(raw, config, merged);
+                if splitter.emits_merged() {
+                    splitter.split_into(&view, sizer, merged);
+                } else {
+                    splitter.split_into(&view, sizer, raw);
+                    merge_spans(raw, config, merged);
+                }
 
                 let chunks = merged.len();
                 Ok(FileChunkResult {
@@ -92,6 +100,47 @@ pub fn chunk_large_slice_parallel(
         rayon::current_num_threads().max(1),
         out,
     )
+}
+
+/// Parallel variant of [`TextSplitter::split_with_metadata`] that computes line numbers and
+/// fence-aware Markdown heading breadcrumbs post-merge so `parallel == sequential` bit-for-bit.
+pub fn chunk_large_slice_parallel_with_metadata(
+    input: &[u8],
+    splitter: &TextSplitter,
+    sizer: &dyn TokenSizer,
+    config: &ChunkConfig,
+) -> Result<(ChunkIndex, ChunkMeta), ChunkError> {
+    chunk_slice_parallel_with_threshold_and_metadata(
+        input,
+        splitter,
+        sizer,
+        config,
+        PARALLEL_SLICE_THRESHOLD,
+        rayon::current_num_threads().max(1),
+    )
+}
+
+#[doc(hidden)]
+pub fn chunk_slice_parallel_with_threshold_and_metadata(
+    input: &[u8],
+    splitter: &TextSplitter,
+    sizer: &dyn TokenSizer,
+    config: &ChunkConfig,
+    threshold: usize,
+    num_shards: usize,
+) -> Result<(ChunkIndex, ChunkMeta), ChunkError> {
+    let mut out = ChunkIndex::new();
+    chunk_slice_parallel_with_threshold(
+        input, splitter, sizer, config, threshold, num_shards, &mut out,
+    )?;
+    let mut meta = ChunkMeta::new();
+    compute_line_numbers(input, &out, &mut meta);
+    if splitter.markdown {
+        compute_markdown_headings(input, &out, &mut meta);
+        compute_markdown_table_headers(input, &out, &mut meta);
+    }
+    meta.hashes = compute_chunk_hashes(input, &out);
+    Ok((out, meta))
 }
 
 #[doc(hidden)]

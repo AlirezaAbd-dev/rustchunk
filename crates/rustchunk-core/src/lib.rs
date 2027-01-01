@@ -27,11 +27,22 @@
 //! assert!(!out.is_empty());
 //! ```
 
+pub mod html;
 pub mod io;
+pub mod json;
 pub mod merge;
+pub mod metadata;
 pub mod parallel;
 pub mod text;
 
+pub use html::HtmlSplitter;
+pub use json::JsonSplitter;
+pub use metadata::{
+    compute_chunk_hashes, diff_chunks, hash_bytes, materialize_chunk_text, ChunkDiff, ChunkMeta,
+    SymbolSpan, NO_META,
+};
+
+#[non_exhaustive]
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ChunkKind {
@@ -39,6 +50,9 @@ pub enum ChunkKind {
     Heading = 1,
     CodeBlock = 2,
     AstSymbol = 3,
+    Table = 4,
+    HtmlBlock = 5,
+    JsonNode = 6,
 }
 
 impl From<u8> for ChunkKind {
@@ -48,6 +62,9 @@ impl From<u8> for ChunkKind {
             1 => ChunkKind::Heading,
             2 => ChunkKind::CodeBlock,
             3 => ChunkKind::AstSymbol,
+            4 => ChunkKind::Table,
+            5 => ChunkKind::HtmlBlock,
+            6 => ChunkKind::JsonNode,
             _ => ChunkKind::Plain,
         }
     }
@@ -163,17 +180,29 @@ pub trait TokenSizer: Sync {
     fn prepare_prefix_offsets(&self, _input: &[u8]) -> Option<Vec<u32>> {
         None
     }
+
+    /// Optional single-pass preparation hook returning monotonic `(starts, ends)` byte offset
+    /// pairs for tokenizers that may strip whitespace or leave gaps between tokens (e.g.,
+    /// HuggingFace WordPiece/Whitespace models). Falls back to [`Self::prepare_prefix_offsets`].
+    #[inline]
+    fn prepare_prefix_spans(&self, _input: &[u8]) -> Option<(Vec<u32>, Vec<u32>)> {
+        None
+    }
 }
 
 /// Prepared per-document token sizer avoiding dynamic dispatch or repeated BPE re-encoding.
 pub enum PreparedSizer<'a> {
     Direct(&'a dyn TokenSizer),
     PrefixOffsets(Vec<u32>),
+    PrefixSpans(Vec<u32>, Vec<u32>),
 }
 
 impl<'a> PreparedSizer<'a> {
     #[inline]
     pub fn new(sizer: &'a dyn TokenSizer, input: &[u8]) -> Self {
+        if let Some((starts, ends)) = sizer.prepare_prefix_spans(input) {
+            return Self::PrefixSpans(starts, ends);
+        }
         match sizer.prepare_prefix_offsets(input) {
             Some(ends) => Self::PrefixOffsets(ends),
             None => Self::Direct(sizer),
@@ -202,12 +231,31 @@ impl<'a> PreparedSizer<'a> {
                 }
                 count.min(u16::MAX as usize) as u16
             }
+            Self::PrefixSpans(starts, ends) => {
+                if ends.is_empty() {
+                    return 0;
+                }
+                debug_assert!(start <= u32::MAX as usize && end <= u32::MAX as usize);
+                let start_u32 = start as u32;
+                let end_u32 = end as u32;
+                let s = ends.partition_point(|&e| e <= start_u32);
+                let e = starts.partition_point(|&st| st < end_u32);
+                e.saturating_sub(s).min(u16::MAX as usize) as u16
+            }
         }
     }
 }
 
 pub trait Splitter: Sync {
     fn split_into(&self, input: &[u8], sizer: &dyn TokenSizer, out: &mut ChunkIndex);
+
+    /// Returns `true` when this splitter already emits merged, budget-respecting chunks
+    /// so callers (`chunk_bytes`, `chunk_file`, `chunk_files_parallel`) skip the redundant
+    /// `merge_spans` pass.
+    #[inline]
+    fn emits_merged(&self) -> bool {
+        false
+    }
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -238,9 +286,14 @@ pub fn chunk_bytes(
     out: &mut ChunkIndex,
 ) -> Result<(), ChunkError> {
     validate_input_len(input.len())?;
-    let mut raw = ChunkIndex::new();
-    splitter.split_into(input, sizer, &mut raw);
-    merge::merge_spans(&raw, config, out);
+    if splitter.emits_merged() {
+        out.clear();
+        splitter.split_into(input, sizer, out);
+    } else {
+        let mut raw = ChunkIndex::new();
+        splitter.split_into(input, sizer, &mut raw);
+        merge::merge_spans(&raw, config, out);
+    }
     Ok(())
 }
 
@@ -256,9 +309,14 @@ pub fn chunk_file(
     let view = io::load_file(path, &mut buf)?;
     let len = view.len();
     validate_input_len(len)?;
-    let mut raw = ChunkIndex::new();
-    splitter.split_into(&view, sizer, &mut raw);
-    merge::merge_spans(&raw, config, out);
+    if splitter.emits_merged() {
+        out.clear();
+        splitter.split_into(&view, sizer, out);
+    } else {
+        let mut raw = ChunkIndex::new();
+        splitter.split_into(&view, sizer, &mut raw);
+        merge::merge_spans(&raw, config, out);
+    }
     Ok(len)
 }
 

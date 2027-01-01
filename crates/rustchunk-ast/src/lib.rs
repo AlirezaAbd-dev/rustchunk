@@ -28,9 +28,16 @@
 
 use std::cell::RefCell;
 
+use rustchunk_core::merge::merge_spans;
+use rustchunk_core::metadata::{
+    attach_symbol_spans, compute_chunk_hashes, compute_line_numbers, ChunkMeta, SymbolSpan,
+};
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, PreparedSizer, Splitter, TokenSizer};
-use tree_sitter::{Language, Parser, TreeCursor};
+use rustchunk_core::{
+    validate_input_len, ChunkConfig, ChunkError, ChunkIndex, ChunkKind, PreparedSizer, Splitter,
+    TokenSizer,
+};
+use tree_sitter::{Language, Node, Parser, TreeCursor};
 
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -215,6 +222,336 @@ impl AstSplitter {
             out.extend_offset(&sub, start as u32);
         }
     }
+
+    fn parse_tree(&self, input: &[u8]) -> Option<tree_sitter::Tree> {
+        let ts_lang = self.lang.ts_language()?;
+        let slot = self.lang.slot_index();
+        TLS_PARSERS.with(|cell| {
+            let mut parsers = cell.borrow_mut();
+            let parser = match parsers[slot].as_mut() {
+                Some(p) => p,
+                None => {
+                    let mut p = Parser::new();
+                    if p.set_language(&ts_lang).is_err() {
+                        return None;
+                    }
+                    parsers[slot].insert(p)
+                }
+            };
+            parser.parse(input, None)
+        })
+    }
+
+    /// Splits `input` and extracts opt-in [`ChunkMeta`] (line numbers, AST `symbol`, and
+    /// enclosing `parent_symbol`) from the **same** `tree_sitter::Tree` parse pass.
+    pub fn split_with_metadata(
+        &self,
+        input: &[u8],
+        config: &ChunkConfig,
+        sizer: &dyn TokenSizer,
+    ) -> Result<(ChunkIndex, ChunkMeta), ChunkError> {
+        validate_input_len(input.len())?;
+        if input.is_empty() {
+            return Ok((ChunkIndex::new(), ChunkMeta::new()));
+        }
+
+        if input.len() > self.max_ast_bytes {
+            let splitter = TextSplitter::new(false, *config);
+            return splitter.split_with_metadata(input, sizer);
+        }
+
+        let Some(tree) = self.parse_tree(input) else {
+            let splitter = TextSplitter::new(false, *config);
+            return splitter.split_with_metadata(input, sizer);
+        };
+
+        let mut raw = ChunkIndex::new();
+        let splitter = AstSplitter::new(self.lang, *config).with_max_ast_bytes(self.max_ast_bytes);
+        let prepared = PreparedSizer::new(sizer, input);
+        let mut cursor = tree.walk();
+        if cursor.goto_first_child() {
+            loop {
+                splitter.emit_node(&mut cursor, input, &prepared, sizer, &mut raw);
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        drop(cursor);
+
+        let mut symbols = Vec::new();
+        collect_symbols(self.lang, tree.root_node(), input, None, &mut symbols);
+        drop(tree);
+
+        let mut merged = ChunkIndex::new();
+        merge_spans(&raw, config, &mut merged);
+
+        let mut meta = ChunkMeta::new();
+        compute_line_numbers(input, &merged, &mut meta);
+        attach_symbol_spans(&symbols, &merged, &mut meta);
+        meta.hashes = compute_chunk_hashes(input, &merged);
+
+        Ok((merged, meta))
+    }
+}
+
+fn node_text(node: Node<'_>, input: &[u8]) -> Option<String> {
+    let s = node.start_byte();
+    let e = node.end_byte();
+    let slice = input.get(s..e)?;
+    let text = std::str::from_utf8(slice).ok()?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_owned())
+    }
+}
+
+fn extract_c_cpp_declarator_name(node: Node<'_>, input: &[u8]) -> (Option<String>, Option<String>) {
+    match node.kind() {
+        "identifier" | "field_identifier" | "type_identifier" => (node_text(node, input), None),
+        "qualified_identifier" => {
+            let scope = node
+                .child_by_field_name("scope")
+                .and_then(|n| node_text(n, input));
+            let name = node
+                .child_by_field_name("name")
+                .and_then(|n| extract_c_cpp_declarator_name(n, input).0);
+            (name, scope)
+        }
+        "pointer_declarator"
+        | "reference_declarator"
+        | "function_declarator"
+        | "parenthesized_declarator" => {
+            if let Some(inner) = node.child_by_field_name("declarator") {
+                return extract_c_cpp_declarator_name(inner, input);
+            }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                let res = extract_c_cpp_declarator_name(child, input);
+                if res.0.is_some() {
+                    return res;
+                }
+            }
+            (None, None)
+        }
+        _ => (None, None),
+    }
+}
+
+fn extract_go_receiver_type(method_node: Node<'_>, input: &[u8]) -> Option<String> {
+    let receiver = method_node.child_by_field_name("receiver")?;
+    let mut cursor = receiver.walk();
+    for param in receiver.named_children(&mut cursor) {
+        if let Some(ty) = param.child_by_field_name("type") {
+            let raw = node_text(ty, input)?;
+            let cleaned = raw.trim_start_matches('*').trim();
+            if !cleaned.is_empty() {
+                return Some(cleaned.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_rust_impl_type(impl_node: Node<'_>, input: &[u8]) -> Option<String> {
+    let ty = impl_node.child_by_field_name("type")?;
+    let text = node_text(ty, input)?;
+    let base = text.split('<').next().unwrap_or(&text).trim();
+    if base.is_empty() {
+        None
+    } else {
+        Some(base.to_owned())
+    }
+}
+
+fn collect_symbols(
+    lang: AstLanguage,
+    node: Node<'_>,
+    input: &[u8],
+    parent: Option<&str>,
+    out: &mut Vec<SymbolSpan>,
+) {
+    let kind = node.kind();
+
+    let (sym, is_container, explicit_parent): (Option<String>, bool, Option<String>) =
+        match (lang, kind) {
+            (AstLanguage::Python, "class_definition") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (AstLanguage::Python, "function_definition") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            (
+                AstLanguage::TypeScript | AstLanguage::Tsx | AstLanguage::JavaScript,
+                "class_declaration" | "abstract_class_declaration",
+            ) => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (
+                AstLanguage::TypeScript | AstLanguage::Tsx | AstLanguage::JavaScript,
+                "function_declaration"
+                | "method_definition"
+                | "interface_declaration"
+                | "type_alias_declaration",
+            ) => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            (
+                AstLanguage::TypeScript | AstLanguage::Tsx | AstLanguage::JavaScript,
+                "variable_declarator",
+            ) => {
+                let is_fn_val = node.child_by_field_name("value").map(|v| {
+                    matches!(
+                        v.kind(),
+                        "arrow_function" | "function_expression" | "function"
+                    )
+                });
+                if is_fn_val == Some(true) {
+                    (
+                        node.child_by_field_name("name")
+                            .and_then(|n| node_text(n, input)),
+                        false,
+                        None,
+                    )
+                } else {
+                    (None, false, None)
+                }
+            }
+            (AstLanguage::Rust, "struct_item" | "enum_item" | "trait_item") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (AstLanguage::Rust, "impl_item") => (extract_rust_impl_type(node, input), true, None),
+            (AstLanguage::Rust, "function_item") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            (AstLanguage::Go, "function_declaration" | "type_spec") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            (AstLanguage::Go, "method_declaration") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                extract_go_receiver_type(node, input),
+            ),
+            (
+                AstLanguage::Java,
+                "class_declaration"
+                | "interface_declaration"
+                | "record_declaration"
+                | "enum_declaration",
+            ) => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (AstLanguage::Java, "method_declaration" | "constructor_declaration") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            (
+                AstLanguage::CSharp,
+                "class_declaration"
+                | "interface_declaration"
+                | "struct_declaration"
+                | "record_declaration",
+            ) => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (AstLanguage::CSharp, "method_declaration" | "constructor_declaration") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            (AstLanguage::C | AstLanguage::Cpp, "struct_specifier" | "class_specifier") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (AstLanguage::C | AstLanguage::Cpp, "function_definition") => {
+                if let Some(decl) = node.child_by_field_name("declarator") {
+                    let (name, scope) = extract_c_cpp_declarator_name(decl, input);
+                    (name, false, scope)
+                } else {
+                    (None, false, None)
+                }
+            }
+            (AstLanguage::Ruby, "module" | "class") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                true,
+                None,
+            ),
+            (AstLanguage::Ruby, "method" | "singleton_method") => (
+                node.child_by_field_name("name")
+                    .and_then(|n| node_text(n, input)),
+                false,
+                None,
+            ),
+            _ => (None, false, None),
+        };
+
+    if is_container {
+        if let Some(name) = sym {
+            let before = out.len();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_symbols(lang, child, input, Some(&name), out);
+            }
+            if out.len() == before {
+                out.push(SymbolSpan {
+                    start: node.start_byte() as u32,
+                    end: node.end_byte() as u32,
+                    symbol: name,
+                    parent_symbol: parent.map(str::to_owned),
+                });
+            }
+            return;
+        }
+    } else if let Some(name) = sym {
+        let effective_parent = explicit_parent.or_else(|| parent.map(str::to_owned));
+        out.push(SymbolSpan {
+            start: node.start_byte() as u32,
+            end: node.end_byte() as u32,
+            symbol: name,
+            parent_symbol: effective_parent,
+        });
+        return;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_symbols(lang, child, input, parent, out);
+    }
 }
 
 impl Splitter for AstSplitter {
@@ -228,28 +565,7 @@ impl Splitter for AstSplitter {
             return;
         }
 
-        let Some(ts_lang) = self.lang.ts_language() else {
-            TextSplitter::new(false, self.config).split_into(input, sizer, out);
-            return;
-        };
-
-        let slot = self.lang.slot_index();
-        let parsed = TLS_PARSERS.with(|cell| {
-            let mut parsers = cell.borrow_mut();
-            let parser = match parsers[slot].as_mut() {
-                Some(p) => p,
-                None => {
-                    let mut p = Parser::new();
-                    if p.set_language(&ts_lang).is_err() {
-                        return None;
-                    }
-                    parsers[slot].insert(p)
-                }
-            };
-            parser.parse(input, None)
-        });
-
-        let Some(tree) = parsed else {
+        let Some(tree) = self.parse_tree(input) else {
             TextSplitter::new(false, self.config).split_into(input, sizer, out);
             return;
         };
@@ -450,5 +766,128 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(ChunkKind::from(out.kinds[0]), ChunkKind::Plain);
         assert_eq!(ChunkKind::from(out.kinds[1]), ChunkKind::Plain);
+    }
+
+    #[cfg(feature = "lang-all")]
+    #[test]
+    fn ast_metadata_symbols_and_parents_all_11_languages() {
+        let cases: Vec<(AstLanguage, &[u8], &str, Option<&str>)> = vec![
+            (
+                AstLanguage::Python,
+                b"class Calc:\n    def add(self, x, y):\n        return x + y\n",
+                "add",
+                Some("Calc"),
+            ),
+            (
+                AstLanguage::TypeScript,
+                b"export const greet = (name: string): string => name;\n",
+                "greet",
+                None,
+            ),
+            (
+                AstLanguage::Tsx,
+                b"export class Panel {\n  render() { return <div />; }\n}\n",
+                "render",
+                Some("Panel"),
+            ),
+            (
+                AstLanguage::JavaScript,
+                b"export const double = (x) => x * 2;\n",
+                "double",
+                None,
+            ),
+            (
+                AstLanguage::Rust,
+                b"impl Math {\n    fn add(&self, a: i32, b: i32) -> i32 { a + b }\n}\n",
+                "add",
+                Some("Math"),
+            ),
+            (
+                AstLanguage::Go,
+                b"package main\nfunc (s *Server) Start() {}\n",
+                "Start",
+                Some("Server"),
+            ),
+            (
+                AstLanguage::Java,
+                b"public class Service {\n    public Service() {}\n}\n",
+                "Service",
+                Some("Service"),
+            ),
+            (
+                AstLanguage::CSharp,
+                b"public class Worker {\n    public void Run() {}\n}\n",
+                "Run",
+                Some("Worker"),
+            ),
+            (
+                AstLanguage::C,
+                b"int *make_ptr(int x) { return 0; }\n",
+                "make_ptr",
+                None,
+            ),
+            (
+                AstLanguage::Cpp,
+                b"class Engine {\npublic:\n    int start() { return 1; }\n};\n",
+                "start",
+                Some("Engine"),
+            ),
+            (
+                AstLanguage::Ruby,
+                b"module App\n  class Bot\n    def greet\n      'hi'\n    end\n  end\nend\n",
+                "greet",
+                Some("Bot"),
+            ),
+        ];
+
+        let cfg = ChunkConfig {
+            max_tokens: 128,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        for (lang, code, expected_sym, expected_parent) in cases {
+            let (idx, meta) = AstSplitter::new(lang, cfg)
+                .split_with_metadata(code, &cfg, &ByteDiv4)
+                .unwrap();
+            assert!(!idx.is_empty(), "no chunks for {lang:?}");
+            assert_eq!(meta.len(), idx.len());
+            let found = (0..meta.len()).any(|i| {
+                meta.symbol(i) == Some(expected_sym) && meta.parent_symbol(i) == expected_parent
+            });
+            assert!(
+                found,
+                "for {lang:?}, expected ({expected_sym:?}, {expected_parent:?}), got {:?}",
+                (0..meta.len())
+                    .map(|i| (meta.symbol(i), meta.parent_symbol(i)))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn ast_metadata_oversized_method_propagates_symbol_and_parent() {
+        let mut code = String::from("impl Big {\n    fn huge(&self) {\n");
+        for i in 0..30 {
+            code.push_str(&format!("        let x_{i} = {i} + 1;\n"));
+        }
+        code.push_str("    }\n}\n");
+
+        let cfg = ChunkConfig {
+            max_tokens: 24,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let (idx, meta) = AstSplitter::new(AstLanguage::Rust, cfg)
+            .split_with_metadata(code.as_bytes(), &cfg, &ByteDiv4)
+            .unwrap();
+        assert!(idx.len() >= 3, "expected oversized split into >= 3 chunks");
+        let huge_count = (0..meta.len())
+            .filter(|&i| meta.symbol(i) == Some("huge") && meta.parent_symbol(i) == Some("Big"))
+            .count();
+        assert!(
+            huge_count >= 2,
+            "expected symbol 'huge' + parent 'Big' to propagate across sub-chunks"
+        );
     }
 }

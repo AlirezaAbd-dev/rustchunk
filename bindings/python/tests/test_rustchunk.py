@@ -308,3 +308,174 @@ def test_oversized_multilingual_sentence_boundaries() -> None:
     chunks_cjk = rustchunk.chunk_text(cjk, max_tokens=16, overlap=0, min_tokens=0, mode="text")
     assert len(chunks_cjk) >= 2
     assert chunks_cjk[0].endswith(("。", "！", "？"))
+
+
+def test_structural_metadata_opt_in(tmp_path: Path) -> None:
+    md = b"# Top\n\n## Sub\n\nParagraph text here.\n"
+    no_meta = rustchunk.chunk_offsets(md, max_tokens=8, min_tokens=0, mode="markdown")
+    assert no_meta.line_starts is None
+    assert no_meta.line_ends is None
+    assert no_meta.symbols is None
+    assert no_meta.parent_symbols is None
+    assert no_meta.heading_paths is None
+
+    with_meta = rustchunk.chunk_offsets(
+        md, max_tokens=8, min_tokens=0, mode="markdown", include_metadata=True
+    )
+    mv_ls = memoryview(with_meta.line_starts)
+    mv_le = memoryview(with_meta.line_ends)
+    assert mv_ls.readonly is True and mv_ls.format == "I"
+    assert len(mv_ls) == len(with_meta)
+    assert len(mv_le) == len(with_meta)
+    assert all(1 <= ls <= le for ls, le in zip(mv_ls, mv_le))
+    if HAS_NUMPY:
+        arr = np.asarray(with_meta.line_ends)
+        assert arr.dtype == np.uint32 and arr.flags.writeable is False
+    assert ["Top", "Sub"] in with_meta.heading_paths
+
+    py_file = tmp_path / "calc.py"
+    py_file.write_text("class Calc:\n    def add(self, x, y):\n        return x + y\n", encoding="utf-8")
+    files_meta = rustchunk.chunk_files([str(py_file)], include_metadata=True)
+    assert len(files_meta) == 1
+    chunks = files_meta[0].chunks
+    assert chunks.symbols == ["add"]
+    assert chunks.parent_symbols == ["Calc"]
+    assert list(memoryview(chunks.line_starts)) == [1]
+    assert list(memoryview(chunks.line_ends)) == [3]
+
+
+def test_chunk_hashes_and_diff_chunks() -> None:
+    no_meta = rustchunk.chunk_offsets(b"hello world\n", mode="text")
+    assert no_meta.hashes is None
+
+    old_src = b"def alpha():\n    return 1\n\ndef beta():\n    return 2\n"
+    new_src = b"# prepended comment\ndef alpha():\n    return 1\n\ndef beta():\n    return 2\n\ndef gamma():\n    return 3\n"
+    old_res = rustchunk.chunk_offsets(
+        old_src, max_tokens=10, min_tokens=0, mode="python", include_metadata=True
+    )
+    new_res = rustchunk.chunk_offsets(
+        new_src, max_tokens=10, min_tokens=0, mode="python", include_metadata=True
+    )
+
+    mv_old = memoryview(old_res.hashes)
+    mv_new = memoryview(new_res.hashes)
+    assert mv_old.readonly is True and mv_old.format == "Q"
+    assert len(mv_old) == len(old_res)
+    if HAS_NUMPY:
+        arr = np.asarray(old_res.hashes)
+        assert arr.dtype == np.uint64 and arr.flags.writeable is False
+
+    # Line-shift stability: alpha and beta hashes remain unchanged after prepending a comment.
+    diff_buf = rustchunk.diff_chunks(old_res.hashes, new_res.hashes)
+    diff_list = rustchunk.diff_chunks(list(mv_old), list(mv_new))
+    assert list(memoryview(diff_buf.unchanged_old)) == list(memoryview(diff_list.unchanged_old))
+    assert list(memoryview(diff_buf.added)) == list(memoryview(diff_list.added))
+    assert list(memoryview(diff_buf.removed)) == list(memoryview(diff_list.removed))
+    assert len(memoryview(diff_buf.unchanged_old)) == 2
+    assert len(memoryview(diff_buf.added)) >= 1
+    assert len(memoryview(diff_buf.removed)) == 0
+
+
+def test_markdown_table_headers_html_and_json_modes(tmp_path: Path) -> None:
+    table_md = (
+        "| Key | Value |\n"
+        "| --- | ----- |\n"
+        "| alpha | 1000 |\n"
+        "| beta  | 2000 |\n"
+        "| gamma | 3000 |\n"
+        "| delta | 4000 |\n"
+    )
+    t_res = rustchunk.chunk_offsets(
+        table_md.encode("utf-8"), max_tokens=18, min_tokens=0, mode="markdown", include_metadata=True
+    )
+    assert t_res.table_headers is not None
+    assert t_res.table_headers[0] is None
+    assert t_res.table_headers[1] == "| Key | Value |\n| --- | ----- |\n"
+    t_texts = rustchunk.chunk_text(table_md, max_tokens=18, min_tokens=0, mode="markdown")
+    assert len(t_texts) >= 2
+    assert t_texts[1].startswith("| Key | Value |\n| --- | ----- |\n")
+
+    html = b"<html><head><script>secret()</script></head><body><h1>Docs</h1><p>Hello HTML.</p></body></html>"
+    h_res = rustchunk.chunk_offsets(html, max_tokens=8, min_tokens=0, mode="html", include_metadata=True)
+    assert all(k == 5 for k in memoryview(h_res.kinds))
+    assert all("secret" not in s for s in h_res.extract_texts(html))
+    assert ["Docs"] in h_res.heading_paths
+
+    openapi = b'{"openapi":"3.1.0","paths":{"/v1/items":{"get":{"summary":"List items with pagination and filtering support"},"post":{"summary":"Create an item in the store with full validation"}}}}'
+    j_res = rustchunk.chunk_offsets(openapi, max_tokens=32, min_tokens=0, mode="openapi", include_metadata=True)
+    assert all(k == 6 for k in memoryview(j_res.kinds))
+    assert "post" in j_res.symbols
+    assert "/v1/items" in j_res.parent_symbols
+
+    html_file = tmp_path / "page.html"
+    json_file = tmp_path / "api.json"
+    html_file.write_bytes(html)
+    json_file.write_bytes(openapi)
+    files = rustchunk.chunk_files([str(html_file), str(json_file)], max_tokens=18, min_tokens=0, include_metadata=True)
+    assert all(k == 5 for k in memoryview(files[0].chunks.kinds))
+    assert all(k == 6 for k in memoryview(files[1].chunks.kinds))
+
+
+_HF_WORDPIECE_JSON = """{
+  "version": "1.0",
+  "truncation": { "max_length": 8, "strategy": "LongestFirst", "stride": 0, "direction": "Right" },
+  "padding": { "strategy": { "Fixed": 16 }, "direction": "Right", "pad_to_multiple_of": null, "pad_id": 0, "pad_type_id": 0, "pad_token": "[PAD]" },
+  "added_tokens": [
+    { "id": 0, "content": "[PAD]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true },
+    { "id": 1, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true }
+  ],
+  "normalizer": { "type": "Lowercase" },
+  "pre_tokenizer": { "type": "Whitespace" },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordPiece",
+    "unk_token": "[UNK]",
+    "continuing_subword_prefix": "##",
+    "max_input_chars_per_word": 100,
+    "vocab": { "[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3, "rust": 4, "chunk": 5, "fast": 6 }
+  }
+}"""
+
+
+def test_hf_tokenizer_path_json_stripping_and_validation(tmp_path: Path) -> None:
+    tok_path = tmp_path / "tokenizer.json"
+    tok_path.write_text(_HF_WORDPIECE_JSON, encoding="utf-8")
+    doc = ("hello world rust chunk fast " * 25).encode("utf-8")  # 125 tokens
+
+    res_path = rustchunk.chunk_offsets(
+        doc, max_tokens=20, min_tokens=0, mode="text", tokenizer_path=str(tok_path)
+    )
+    res_str = rustchunk.chunk_offsets(
+        doc, max_tokens=20, min_tokens=0, mode="text", tokenizer_json=_HF_WORDPIECE_JSON
+    )
+    res_bytes = rustchunk.chunk_offsets(
+        doc, max_tokens=20, min_tokens=0, mode="text", tokenizer_json=_HF_WORDPIECE_JSON.encode("utf-8")
+    )
+    assert list(memoryview(res_path.token_lens)) == list(memoryview(res_str.token_lens))
+    assert list(memoryview(res_path.token_lens)) == list(memoryview(res_bytes.token_lens))
+    assert sum(memoryview(res_path.token_lens)) == 125
+    assert len(res_path) >= 7
+
+    # Repeated call hits cache and matches chunk_text / chunk_files.
+    chunks = rustchunk.chunk_text(
+        doc.decode("utf-8"), max_tokens=20, min_tokens=0, mode="text", tokenizer="hf", tokenizer_path=str(tok_path)
+    )
+    assert len(chunks) == len(res_path)
+    doc_file = tmp_path / "doc.txt"
+    doc_file.write_bytes(doc)
+    files = rustchunk.chunk_files([str(doc_file)], max_tokens=20, min_tokens=0, tokenizer_path=str(tok_path))
+    assert sum(memoryview(files[0].chunks.token_lens)) == 125
+
+    # Validation errors.
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer="hf")
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer_path=str(tok_path), tokenizer_json=_HF_WORDPIECE_JSON)
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer="cl100k", tokenizer_json=_HF_WORDPIECE_JSON)
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer_json="{invalid")
+    with pytest.raises(ValueError):
+        rustchunk.chunk_offsets(doc, tokenizer_path=str(tmp_path / "missing.json"))
+
