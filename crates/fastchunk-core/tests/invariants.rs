@@ -1,0 +1,191 @@
+use fastchunk_core::merge::merge_spans;
+use fastchunk_core::parallel::{
+    chunk_large_slice_parallel, chunk_slice_parallel_with_threshold, PARALLEL_SLICE_THRESHOLD,
+};
+use fastchunk_core::text::TextSplitter;
+use fastchunk_core::{ChunkConfig, ChunkIndex, Splitter, TokenSizer};
+use proptest::prelude::*;
+
+struct ByteDiv4;
+
+impl TokenSizer for ByteDiv4 {
+    fn count_tokens(&self, slice: &[u8]) -> u16 {
+        slice.len().div_ceil(4).min(u16::MAX as usize) as u16
+    }
+}
+
+fn arb_chunk_config() -> impl Strategy<Value = ChunkConfig> {
+    (1u16..=256u16).prop_flat_map(|max_tokens| {
+        let overlap = 0u16..max_tokens;
+        let min_chunk = 0u16..=max_tokens;
+        (Just(max_tokens), overlap, min_chunk).prop_map(
+            |(max_tokens, overlap_tokens, min_chunk_tokens)| ChunkConfig {
+                max_tokens,
+                overlap_tokens,
+                min_chunk_tokens,
+            },
+        )
+    })
+}
+
+fn arb_markdown_text() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        Just("# Heading One\n".to_string()),
+        Just("## عنوان فارسی\n".to_string()),
+        Just("```rust\nfn main() { println!(\"ok\"); }\n```\n".to_string()),
+        Just("~~~python\ndef f():\n    return 42\n~~~\n".to_string()),
+        Just("سلام دنیا این یک متن فارسی با ایموجی 🚀 است.\n".to_string()),
+        Just("\n".to_string()),
+        Just("plain ascii line with words and spaces\n".to_string()),
+        "\\PC{0,64}",
+    ];
+    proptest::collection::vec(piece, 0..24).prop_map(|parts| parts.concat())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn core_chunking_invariants(
+        s in arb_markdown_text(),
+        cfg in arb_chunk_config(),
+        markdown in any::<bool>(),
+    ) {
+        let bytes = s.as_bytes();
+        let splitter = TextSplitter::new(markdown, cfg);
+        let mut raw = ChunkIndex::new();
+        let mut out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut raw);
+        merge_spans(&raw, &cfg, &mut out);
+
+        // Equal SoA vector lengths.
+        let n = out.starts.len();
+        prop_assert_eq!(out.ends.len(), n);
+        prop_assert_eq!(out.token_lens.len(), n);
+        prop_assert_eq!(out.kinds.len(), n);
+
+        let mut prev_start: Option<u32> = None;
+        for i in 0..n {
+            let start = out.starts[i] as usize;
+            let end = out.ends[i] as usize;
+
+            prop_assert!(start < end, "chunk {} has start >= end ({} >= {})", i, start, end);
+            prop_assert!(end <= s.len(), "chunk {} end {} > len {}", i, end, s.len());
+            prop_assert!(s.is_char_boundary(start), "chunk {} start {} not UTF-8 boundary", i, start);
+            prop_assert!(s.is_char_boundary(end), "chunk {} end {} not UTF-8 boundary", i, end);
+
+            if let Some(ps) = prev_start {
+                prop_assert!(out.starts[i] > ps, "starts not strictly increasing at {}", i);
+            }
+            prev_start = Some(out.starts[i]);
+
+            prop_assert!(
+                out.token_lens[i] <= cfg.max_tokens,
+                "chunk {} token_len {} > max_tokens {}",
+                i,
+                out.token_lens[i],
+                cfg.max_tokens
+            );
+        }
+    }
+}
+
+fn arb_adversarial_markdown() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        Just("# Heading LF\n".to_string()),
+        Just("## عنوان CRLF\r\n".to_string()),
+        Just("```rust\nfn main() {}\n```\n".to_string()),
+        Just("~~~python\r\n# not a heading\r\n\r\nx = 1\r\n~~~\r\n".to_string()),
+        Just("```outer\n~~~inner\nnested = true\n~~~\n# still in fence\n```\n".to_string()),
+        Just("~~~outer\r\n```inner\r\nnested = true\r\n```\r\n# still in fence\r\n~~~\r\n".to_string()),
+        Just("```unclosed\nline inside unclosed fence\n# fake heading\n\n".to_string()),
+        Just("~~~unclosed\r\nline inside unclosed tilde fence\r\n\r\n".to_string()),
+        Just("line one of long paragraph\nline two continues paragraph\nline three ends it\n".to_string()),
+        Just("سطر اول پاراگراف فارسی 🚀\r\nسطر دوم ادامه دارد\r\n".to_string()),
+        Just("\n".to_string()),
+        Just("\r\n".to_string()),
+        Just("   \t  \r\n".to_string()),
+    ];
+    proptest::collection::vec(piece, 0..32).prop_map(|parts| parts.concat())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn parallel_equals_sequential_adversarial_markdown(
+        s in arb_adversarial_markdown(),
+        cfg in arb_chunk_config(),
+        markdown in any::<bool>(),
+        num_shards in 2usize..=8usize,
+    ) {
+        let bytes = s.as_bytes();
+        let splitter = TextSplitter::new(markdown, cfg);
+
+        let mut seq_raw = ChunkIndex::new();
+        let mut seq_out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut seq_raw);
+        merge_spans(&seq_raw, &cfg, &mut seq_out);
+
+        let mut par_out = ChunkIndex::new();
+        chunk_slice_parallel_with_threshold(bytes, &splitter, &ByteDiv4, &cfg, 16, num_shards, &mut par_out)
+            .unwrap();
+
+        prop_assert_eq!(par_out.starts, seq_out.starts);
+        prop_assert_eq!(par_out.ends, seq_out.ends);
+        prop_assert_eq!(par_out.token_lens, seq_out.token_lens);
+        prop_assert_eq!(par_out.kinds, seq_out.kinds);
+    }
+}
+
+#[test]
+fn parallel_equals_sequential_multimb_markdown_with_fences_and_persian() {
+    let section = concat!(
+        "# بخش اول Heading\n\n",
+        "سلام دنیا این یک پاراگراف فارسی است با کاراکترهای چندبایتی 🚀 و متن انگلیسی.\n\n",
+        "```rust\n",
+        "// Inside fence: headings and blank lines must NOT split this block!\n",
+        "# Not a heading\n\n",
+        "fn compute(x: usize) -> usize { x * 2 + 1 }\n",
+        "```\n\n",
+        "~~~markdown\n",
+        "# Also not a heading\n\n",
+        "```nested\nvalue = 123\n```\n",
+        "~~~\n\n",
+    );
+
+    let mut doc = String::with_capacity(PARALLEL_SLICE_THRESHOLD + 512 * 1024);
+    while doc.len() <= PARALLEL_SLICE_THRESHOLD + 256 * 1024 {
+        doc.push_str(section);
+    }
+    let bytes = doc.as_bytes();
+    assert!(bytes.len() > PARALLEL_SLICE_THRESHOLD);
+
+    for cfg in [
+        ChunkConfig {
+            max_tokens: 128,
+            overlap_tokens: 0,
+            min_chunk_tokens: 16,
+        },
+        ChunkConfig {
+            max_tokens: 256,
+            overlap_tokens: 64,
+            min_chunk_tokens: 32,
+        },
+    ] {
+        let splitter = TextSplitter::new(true, cfg);
+
+        let mut seq_raw = ChunkIndex::new();
+        let mut seq_out = ChunkIndex::new();
+        splitter.split_into(bytes, &ByteDiv4, &mut seq_raw);
+        merge_spans(&seq_raw, &cfg, &mut seq_out);
+
+        let mut par_out = ChunkIndex::new();
+        chunk_large_slice_parallel(bytes, &splitter, &ByteDiv4, &cfg, &mut par_out).unwrap();
+
+        assert_eq!(par_out.starts, seq_out.starts);
+        assert_eq!(par_out.ends, seq_out.ends);
+        assert_eq!(par_out.token_lens, seq_out.token_lens);
+        assert_eq!(par_out.kinds, seq_out.kinds);
+    }
+}

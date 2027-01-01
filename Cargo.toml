@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fastchunk-core",
+    "crates/fastchunk-ast",
+    "crates/fastchunk-token",
+    "crates/fastchunk-cli",
+]
+exclude = ["bindings/python", "bindings/node"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+memchr = "2"
+rayon = "1"
+memmap2 = "0.9"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+walkdir = "2"
+criterion = "0.5"
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

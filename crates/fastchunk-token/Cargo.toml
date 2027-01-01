@@ -1,0 +1,21 @@
+[package]
+name = "fastchunk-token"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+bpe = ["dep:tiktoken-rs"]
+
+[dependencies]
+fastchunk-core = { path = "../fastchunk-core" }
+tiktoken-rs = { version = "0.6", optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
+proptest = "1"
+
+[[bench]]
+name = "token_bench"
+harness = false

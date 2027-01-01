@@ -1,0 +1,17 @@
+[package]
+name = "fastchunk-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fastchunk"
+path = "src/main.rs"
+
+[dependencies]
+fastchunk-core = { path = "../fastchunk-core" }
+fastchunk-token = { path = "../fastchunk-token" }
+fastchunk-ast = { path = "../fastchunk-ast" }
+clap.workspace = true
+walkdir.workspace = true
+rayon.workspace = true

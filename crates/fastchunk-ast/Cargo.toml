@@ -1,0 +1,20 @@
+[package]
+name = "fastchunk-ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["lang-python", "lang-ts", "lang-rust", "lang-go"]
+lang-python = ["dep:tree-sitter-python"]
+lang-ts = ["dep:tree-sitter-typescript"]
+lang-rust = ["dep:tree-sitter-rust"]
+lang-go = ["dep:tree-sitter-go"]
+
+[dependencies]
+fastchunk-core = { path = "../fastchunk-core" }
+tree-sitter = "0.24"
+tree-sitter-python = { version = "0.23", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
+tree-sitter-rust = { version = "0.23", optional = true }
+tree-sitter-go = { version = "0.23", optional = true }
