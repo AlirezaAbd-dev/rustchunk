@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { createRequire } from "node:module";
 
 import {
   chunkFiles,
+  chunkFilesText,
   chunkOffsets,
   chunkOffsetsSync,
   chunkTextSync,
@@ -53,10 +55,12 @@ test("dual CJS and ESM entrypoints export identical API", () => {
   assert.equal(typeof cjs.chunkTextSync, "function");
   assert.equal(typeof cjs.chunkOffsets, "function");
   assert.equal(typeof cjs.chunkFiles, "function");
+  assert.equal(typeof cjs.chunkFilesText, "function");
   assert.equal(typeof chunkOffsetsSync, "function");
   assert.equal(typeof chunkTextSync, "function");
   assert.equal(typeof chunkOffsets, "function");
   assert.equal(typeof chunkFiles, "function");
+  assert.equal(typeof chunkFilesText, "function");
 });
 
 test("zero-copy typed arrays and exact byte-offset slicing", async () => {
@@ -202,4 +206,58 @@ test("input validation and error handling", async () => {
     () => chunkFiles(["/nonexistent/path/that/does/not/exist.md"]),
     /No such file|not found|os error/i,
   );
+  await assert.rejects(
+    () => chunkFilesText(["/nonexistent/path/that/does/not/exist.md"]),
+    /No such file|not found|os error/i,
+  );
+});
+
+test("single-pass chunkFilesText matches byte-offset slices across Markdown and AST files", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "rustchunk-node-text-"));
+  try {
+    const paths = [];
+    const mdPath = path.join(tmpDir, "README.md");
+    await fs.writeFile(mdPath, MD_SAMPLE, "utf8");
+    paths.push(mdPath);
+
+    for (const [, ext, sample] of AST_SAMPLES) {
+      const p = path.join(tmpDir, `sample.${ext}`);
+      await fs.writeFile(p, sample, "utf8");
+      paths.push(p);
+    }
+
+    const results = await chunkFilesText(paths, {
+      maxTokens: 16,
+      overlap: 0,
+      minTokens: 1,
+      mode: "auto",
+      tokenizer: "heuristic",
+    });
+
+    assert.equal(results.length, paths.length);
+    for (const r of results) {
+      assert.ok(r.starts instanceof Uint32Array);
+      assert.ok(r.ends instanceof Uint32Array);
+      assert.ok(r.tokenLens instanceof Uint16Array);
+      assert.ok(r.kinds instanceof Uint8Array);
+      assert.equal(r.chunks.length, r.length);
+      assert.equal(r.starts.length, r.length);
+      assert.equal(r.ends.length, r.length);
+      assert.equal(r.tokenLens.length, r.length);
+      assert.equal(r.kinds.length, r.length);
+      assert.ok(r.length >= 1);
+
+      const raw = fsSync.readFileSync(r.path);
+      for (let i = 0; i < r.length; i++) {
+        assert.equal(r.chunks[i], raw.subarray(r.starts[i], r.ends[i]).toString("utf8"));
+      }
+      if (!r.path.endsWith(".md")) {
+        for (let i = 0; i < r.kinds.length; i++) {
+          assert.equal(r.kinds[i], 3, `expected AstSymbol for ${r.path}`);
+        }
+      }
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

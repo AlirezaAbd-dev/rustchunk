@@ -2,12 +2,13 @@ use std::path::{Path, PathBuf};
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+use rayon::prelude::*;
 use rustchunk_ast::{AstLanguage, AstSplitter};
-use rustchunk_core::io::IoError;
+use rustchunk_core::io::{load_file, IoError, ReusableBuffer};
 use rustchunk_core::merge::merge_spans;
 use rustchunk_core::parallel::{chunk_files_parallel, chunk_large_slice_parallel};
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
+use rustchunk_core::{chunk_bytes, ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
 use rustchunk_token::FastSimdEstimator;
 
 /// Options controlling token budget, overlap, splitting mode, and tokenizer backend.
@@ -47,6 +48,21 @@ pub struct FileChunkResult {
     pub path: String,
     pub bytes: u32,
     pub chunks: ChunkResult,
+}
+
+/// Single-pass per-file chunking result returned by `chunkFilesText`.
+///
+/// Includes both zero-copy TypedArray offsets/metadata and UTF-8 chunk strings
+/// sliced from the same file buffer to avoid double disk I/O.
+#[napi(object)]
+pub struct FileTextChunkResult {
+    pub path: String,
+    pub chunks: Vec<String>,
+    pub starts: Uint32Array,
+    pub ends: Uint32Array,
+    pub token_lens: Uint16Array,
+    pub kinds: Uint8Array,
+    pub length: u32,
 }
 
 fn validate_config(options: Option<&ChunkOptions>) -> Result<ChunkConfig> {
@@ -395,6 +411,109 @@ pub fn chunk_files(
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
 
     Ok(AsyncTask::new(ChunkFilesTask {
+        paths: path_bufs,
+        config,
+        mode,
+        tokenizer,
+    }))
+}
+
+pub struct ChunkFilesTextTask {
+    paths: Vec<PathBuf>,
+    config: ChunkConfig,
+    mode: String,
+    tokenizer: String,
+}
+
+impl Task for ChunkFilesTextTask {
+    type Output = Vec<(String, Vec<String>, ChunkIndex)>;
+    type JsValue = Vec<FileTextChunkResult>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let sizer = build_sizer(&self.tokenizer)?;
+        let config = self.config;
+        let mode = &self.mode;
+
+        let results: Vec<Result<(String, Vec<String>, ChunkIndex)>> = self
+            .paths
+            .par_iter()
+            .map_init(
+                || (ReusableBuffer::with_capacity(64 * 1024), ChunkIndex::new()),
+                |(buf, idx), path| {
+                    let view =
+                        load_file(path, buf).map_err(|e| map_chunk_error(ChunkError::Io(e)))?;
+                    let bytes: &[u8] = &view;
+                    let splitter = make_file_splitter(path, mode, config);
+                    chunk_bytes(bytes, splitter.as_ref(), sizer.as_ref(), &config, idx)
+                        .map_err(map_chunk_error)?;
+
+                    let mut chunks = Vec::with_capacity(idx.len());
+                    for i in 0..idx.len() {
+                        let s = idx.starts[i] as usize;
+                        let e = idx.ends[i] as usize;
+                        let slice = bytes.get(s..e).ok_or_else(|| {
+                            Error::new(
+                                Status::GenericFailure,
+                                format!(
+                                    "chunk offset out of bounds in {}: {s}..{e} (len={})",
+                                    path.display(),
+                                    bytes.len()
+                                ),
+                            )
+                        })?;
+                        let text = std::str::from_utf8(slice).map_err(|err| {
+                            Error::new(
+                                Status::InvalidArg,
+                                format!(
+                                    "chunk {i} in {} is not valid UTF-8: {err}",
+                                    path.display()
+                                ),
+                            )
+                        })?;
+                        chunks.push(text.to_owned());
+                    }
+
+                    let out_idx = std::mem::take(idx);
+                    Ok((path.to_string_lossy().into_owned(), chunks, out_idx))
+                },
+            )
+            .collect();
+
+        results.into_iter().collect()
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output
+            .into_iter()
+            .map(|(path, chunks, idx)| {
+                let length = idx.len() as u32;
+                FileTextChunkResult {
+                    path,
+                    chunks,
+                    starts: Uint32Array::new(idx.starts),
+                    ends: Uint32Array::new(idx.ends),
+                    token_lens: Uint16Array::new(idx.token_lens),
+                    kinds: Uint8Array::new(idx.kinds),
+                    length,
+                }
+            })
+            .collect())
+    }
+}
+
+/// Single-pass asynchronous batch-parallel file chunking returning both UTF-8 chunk strings
+/// and zero-copy TypedArray offsets/metadata from a single disk read/mmap per file.
+#[napi(ts_return_type = "Promise<Array<FileTextChunkResult>>")]
+pub fn chunk_files_text(
+    paths: Vec<String>,
+    options: Option<ChunkOptions>,
+) -> Result<AsyncTask<ChunkFilesTextTask>> {
+    let config = validate_config(options.as_ref())?;
+    let mode = resolve_mode(options.as_ref(), "auto")?;
+    let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let path_bufs = paths.into_iter().map(PathBuf::from).collect();
+
+    Ok(AsyncTask::new(ChunkFilesTextTask {
         paths: path_bufs,
         config,
         mode,

@@ -1,11 +1,13 @@
 import {
   chunkFiles,
+  chunkFilesText,
   chunkOffsets,
   chunkOffsetsSync,
   chunkTextSync,
   type ChunkOptions,
   type ChunkResult,
   type FileChunkResult,
+  type FileTextChunkResult,
 } from "../index.js";
 
 const opts: ChunkOptions = {
@@ -33,5 +35,16 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
   const files: Array<FileChunkResult> = await chunkFiles(paths, { mode: "auto" });
   for (const f of files) {
     console.log(f.path, f.bytes, f.chunks.starts.length);
+  }
+
+  const textFiles: Array<FileTextChunkResult> = await chunkFilesText(paths, { mode: "auto" });
+  for (const f of textFiles) {
+    const first: string = f.chunks[0];
+    const s: Uint32Array = f.starts;
+    const e: Uint32Array = f.ends;
+    const tl: Uint16Array = f.tokenLens;
+    const k: Uint8Array = f.kinds;
+    const len: number = f.length;
+    console.log(f.path, first, s.length, e.length, tl.length, k.length, len);
   }
 }

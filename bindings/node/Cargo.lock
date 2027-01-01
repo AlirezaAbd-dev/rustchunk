@@ -528,6 +528,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "rayon",
  "rustchunk-ast",
  "rustchunk-core",
  "rustchunk-token",

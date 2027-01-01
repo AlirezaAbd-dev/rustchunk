@@ -897,6 +897,7 @@ function __napiStampBindingTarget(exportsObject, target) {
 module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __napiLoadedBindingTarget)
 module.exports = nativeBinding
 module.exports.chunkFiles = nativeBinding.chunkFiles
+module.exports.chunkFilesText = nativeBinding.chunkFilesText
 module.exports.chunkOffsets = nativeBinding.chunkOffsets
 module.exports.chunkOffsetsSync = nativeBinding.chunkOffsetsSync
 module.exports.chunkTextSync = nativeBinding.chunkTextSync

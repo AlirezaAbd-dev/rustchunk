@@ -26,6 +26,12 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare function chunkFiles(paths: Array<string>, options?: ChunkOptions | undefined | null): Promise<Array<FileChunkResult>>
 
 /**
+ * Single-pass asynchronous batch-parallel file chunking returning both UTF-8 chunk strings
+ * and zero-copy TypedArray offsets/metadata from a single disk read/mmap per file.
+ */
+export declare function chunkFilesText(paths: Array<string>, options?: ChunkOptions | undefined | null): Promise<Array<FileTextChunkResult>>
+
+/**
  * Asynchronous offset chunking executing on the libuv worker pool.
  *
  * Copies input bytes on the JS thread before dispatching to the worker thread so
@@ -66,4 +72,20 @@ export interface FileChunkResult {
   path: string
   bytes: number
   chunks: ChunkResult
+}
+
+/**
+ * Single-pass per-file chunking result returned by `chunkFilesText`.
+ *
+ * Includes both zero-copy TypedArray offsets/metadata and UTF-8 chunk strings
+ * sliced from the same file buffer to avoid double disk I/O.
+ */
+export interface FileTextChunkResult {
+  path: string
+  chunks: Array<string>
+  starts: Uint32Array
+  ends: Uint32Array
+  tokenLens: Uint16Array
+  kinds: Uint8Array
+  length: number
 }

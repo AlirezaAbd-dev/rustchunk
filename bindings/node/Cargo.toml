@@ -18,6 +18,7 @@ bpe = ["rustchunk-token/bpe"]
 [dependencies]
 napi = { version = "3", features = ["napi8", "async"] }
 napi-derive = "3"
+rayon = "1"
 rustchunk-core = { path = "../../crates/rustchunk-core" }
 rustchunk-token = { path = "../../crates/rustchunk-token" }
 rustchunk-ast = { path = "../../crates/rustchunk-ast" }
@@ -27,4 +28,6 @@ napi-build = "2"
 
 [profile.release]
 lto = true
+codegen-units = 1
 strip = "symbols"
+opt-level = 3
