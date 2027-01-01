@@ -1,6 +1,6 @@
 # Rust Crates Guide
 
-`rustchunk` is organized as a modular Rust workspace (MSRV `1.80`, dual-licensed `MIT OR Apache-2.0`).
+`rustchunk` is organized as a modular Rust workspace (dual-licensed `MIT OR Apache-2.0`). Per-crate MSRVs are verified in CI: **`1.81`** for `rustchunk-core` and `rustchunk-token`, and **`1.90`** for `rustchunk-ast` (`tree-sitter 0.25`) and `rustchunk-cli`.
 
 | Crate | Purpose |
 | :--- | :--- |

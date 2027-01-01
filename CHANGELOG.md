@@ -4,6 +4,19 @@ All notable changes to `rustchunk` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2027-01-01
+
+### Changed
+- **Upgraded `tree-sitter` from `0.24` to `0.25`** (`0.25.10`) and removed the temporary `=0.23.1` pin on `tree-sitter-c-sharp` (now resolves `0.23.5` cleanly with ABI 15 support).
+- **Accurate per-crate MSRV (`rust-version`)** verified empirically with `cargo check --lib` / `--bins`:
+  - `rustchunk-core` and `rustchunk-token`: `1.81`
+  - `rustchunk-ast`, `rustchunk-cli`, and `bindings/python`: `1.90`
+
+### Added
+- **`msrv` CI matrix job** in `.github/workflows/ci.yml` checking `1.81.0` (`rustchunk-core`, `rustchunk-token`) and `1.90.0` (`rustchunk-ast`, `rustchunk-cli`).
+- **`preflight` release gate** in `.github/workflows/release.yml` running `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings` before building wheels, sdist, or CLI binaries.
+- Explicit `ChunkKind::AstSymbol` assertions in `ast_split_ts_and_tsx` and `ast_split_go`.
+
 ## [0.2.0] - 2027-01-01
 
 ### Breaking Changes
