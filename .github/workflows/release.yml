@@ -142,7 +142,7 @@ jobs:
             args: ""
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            args: --use-napi-cross
+            args: ""
           - os: macos-latest
             target: x86_64-apple-darwin
             args: ""
@@ -155,21 +155,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        if: matrix.target != 'x86_64-unknown-linux-musl'
         with:
           version: 10
       - uses: actions/setup-node@v4
+        if: matrix.target != 'x86_64-unknown-linux-musl'
         with:
           node-version: "22"
           cache: pnpm
           cache-dependency-path: bindings/node/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
+        if: matrix.target != 'x86_64-unknown-linux-musl'
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: matrix.target != 'x86_64-unknown-linux-musl'
         with:
           workspaces: "bindings/node -> target"
-      - run: pnpm --dir bindings/node install --frozen-lockfile
-      - run: pnpm --dir bindings/node exec napi build --platform --release --target ${{ matrix.target }} ${{ matrix.args }}
+      - name: Install dependencies (non-musl)
+        if: matrix.target != 'x86_64-unknown-linux-musl'
+        run: pnpm --dir bindings/node install --frozen-lockfile
+      - name: Build native addon (non-musl)
+        if: matrix.target != 'x86_64-unknown-linux-musl'
+        run: pnpm --dir bindings/node exec napi build --platform --release --target ${{ matrix.target }} ${{ matrix.args }}
+      - name: Build native addon (x86_64-unknown-linux-musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/work" \
+            -w /work/bindings/node \
+            -e RUSTFLAGS="-C target-feature=-crt-static" \
+            ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-alpine \
+            sh -c "corepack enable && corepack prepare pnpm@10 --activate && pnpm install --frozen-lockfile && pnpm exec napi build --platform --release --target x86_64-unknown-linux-musl"
       - uses: actions/upload-artifact@v4
         with:
           name: node-bindings-${{ matrix.target }}
