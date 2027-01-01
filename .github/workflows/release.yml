@@ -234,13 +234,31 @@ jobs:
           path: bindings/node/artifacts
           pattern: node-bindings-*
           merge-multiple: true
-      - run: pnpm --dir bindings/node exec napi create-npm-dirs
-      - run: pnpm --dir bindings/node exec napi artifacts --dir ./artifacts
+      - run: pnpm --dir bindings/node exec napi create-npm-dirs --npm-dir ./npm
+      - run: pnpm --dir bindings/node exec napi artifacts --output-dir ./artifacts --npm-dir ./npm
       - name: Publish platform packages and root package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const npmDir = "bindings/node/npm";
+            const rootPkgPath = "bindings/node/package.json";
+            const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
+            const optDeps = {};
+            for (const entry of fs.readdirSync(npmDir).sort()) {
+              const p = path.join(npmDir, entry, "package.json");
+              if (fs.existsSync(p)) {
+                const sub = JSON.parse(fs.readFileSync(p, "utf8"));
+                optDeps[sub.name] = sub.version;
+              }
+            }
+            rootPkg.optionalDependencies = { ...(rootPkg.optionalDependencies || {}), ...optDeps };
+            fs.writeFileSync(rootPkgPath, JSON.stringify(rootPkg, null, 2) + "\n");
+            console.log("Injected optionalDependencies:", optDeps);
+          '
           for pkg in bindings/node/npm/*; do
             if [ -d "$pkg" ]; then
               echo "Publishing $pkg..."
