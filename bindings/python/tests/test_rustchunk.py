@@ -374,3 +374,44 @@ def test_chunk_hashes_and_diff_chunks() -> None:
     assert len(memoryview(diff_buf.unchanged_old)) == 2
     assert len(memoryview(diff_buf.added)) >= 1
     assert len(memoryview(diff_buf.removed)) == 0
+
+
+def test_markdown_table_headers_html_and_json_modes(tmp_path: Path) -> None:
+    table_md = (
+        "| Key | Value |\n"
+        "| --- | ----- |\n"
+        "| alpha | 1000 |\n"
+        "| beta  | 2000 |\n"
+        "| gamma | 3000 |\n"
+        "| delta | 4000 |\n"
+    )
+    t_res = rustchunk.chunk_offsets(
+        table_md.encode("utf-8"), max_tokens=18, min_tokens=0, mode="markdown", include_metadata=True
+    )
+    assert t_res.table_headers is not None
+    assert t_res.table_headers[0] is None
+    assert t_res.table_headers[1] == "| Key | Value |\n| --- | ----- |\n"
+    t_texts = rustchunk.chunk_text(table_md, max_tokens=18, min_tokens=0, mode="markdown")
+    assert len(t_texts) >= 2
+    assert t_texts[1].startswith("| Key | Value |\n| --- | ----- |\n")
+
+    html = b"<html><head><script>secret()</script></head><body><h1>Docs</h1><p>Hello HTML.</p></body></html>"
+    h_res = rustchunk.chunk_offsets(html, max_tokens=8, min_tokens=0, mode="html", include_metadata=True)
+    assert all(k == 5 for k in memoryview(h_res.kinds))
+    assert all("secret" not in s for s in h_res.extract_texts(html))
+    assert ["Docs"] in h_res.heading_paths
+
+    openapi = b'{"openapi":"3.1.0","paths":{"/v1/items":{"get":{"summary":"List items with pagination and filtering support"},"post":{"summary":"Create an item in the store with full validation"}}}}'
+    j_res = rustchunk.chunk_offsets(openapi, max_tokens=32, min_tokens=0, mode="openapi", include_metadata=True)
+    assert all(k == 6 for k in memoryview(j_res.kinds))
+    assert "post" in j_res.symbols
+    assert "/v1/items" in j_res.parent_symbols
+
+    html_file = tmp_path / "page.html"
+    json_file = tmp_path / "api.json"
+    html_file.write_bytes(html)
+    json_file.write_bytes(openapi)
+    files = rustchunk.chunk_files([str(html_file), str(json_file)], max_tokens=18, min_tokens=0, include_metadata=True)
+    assert all(k == 5 for k in memoryview(files[0].chunks.kinds))
+    assert all(k == 6 for k in memoryview(files[1].chunks.kinds))
+

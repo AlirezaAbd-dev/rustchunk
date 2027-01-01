@@ -322,4 +322,76 @@ proptest! {
             prop_assert!(w[0] < w[1], "unchanged_new not strictly sorted: {:?}", diff.unchanged_new);
         }
     }
+
+    #[test]
+    fn markdown_table_parallel_equals_sequential(
+        rows in 2usize..=20usize,
+        max_tokens in 14u16..=64u16,
+        num_shards in 2usize..=5usize,
+    ) {
+        let mut doc = String::from("# Data\n\n| ID | Name | Value |\n| --- | --- | --- |\n");
+        for r in 0..rows {
+            doc.push_str(&format!("| {r} | item_{r} | {} |\n", r * 100));
+        }
+        doc.push_str("\nTrailing paragraph.\n");
+        let bytes = doc.as_bytes();
+        let cfg = ChunkConfig {
+            max_tokens,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let splitter = TextSplitter::new(true, cfg);
+        let (seq_idx, seq_meta) = splitter.split_with_metadata(bytes, &ByteDiv4).unwrap();
+        let (par_idx, par_meta) = chunk_slice_parallel_with_threshold_and_metadata(
+            bytes,
+            &splitter,
+            &ByteDiv4,
+            &cfg,
+            16,
+            num_shards,
+        )
+        .unwrap();
+        prop_assert_eq!(&par_idx.starts, &seq_idx.starts);
+        prop_assert_eq!(&par_idx.ends, &seq_idx.ends);
+        prop_assert_eq!(&par_idx.kinds, &seq_idx.kinds);
+        prop_assert_eq!(&par_meta, &seq_meta);
+    }
+
+    #[test]
+    fn html_and_json_splitters_never_panic_on_arbitrary_utf8(
+        s in ".*",
+        max_tokens in 4u16..=64u16,
+    ) {
+        let bytes = s.as_bytes();
+        let cfg = ChunkConfig {
+            max_tokens,
+            overlap_tokens: 0,
+            min_chunk_tokens: 0,
+        };
+        let (h_idx, h_meta) = rustchunk_core::HtmlSplitter::new(cfg)
+            .split_with_metadata(bytes, &ByteDiv4)
+            .unwrap();
+        prop_assert_eq!(h_idx.len(), h_meta.len());
+        for i in 0..h_idx.len() {
+            let cs = h_idx.starts[i] as usize;
+            let ce = h_idx.ends[i] as usize;
+            prop_assert!(cs < ce && ce <= bytes.len());
+            prop_assert!(s.is_char_boundary(cs) && s.is_char_boundary(ce));
+            prop_assert!(matches!(
+                rustchunk_core::ChunkKind::from(h_idx.kinds[i]),
+                rustchunk_core::ChunkKind::HtmlBlock
+            ));
+        }
+
+        let (j_idx, j_meta) = rustchunk_core::JsonSplitter::new(cfg)
+            .split_with_metadata(bytes, &ByteDiv4)
+            .unwrap();
+        prop_assert_eq!(j_idx.len(), j_meta.len());
+        for i in 0..j_idx.len() {
+            let cs = j_idx.starts[i] as usize;
+            let ce = j_idx.ends[i] as usize;
+            prop_assert!(cs < ce && ce <= bytes.len());
+            prop_assert!(s.is_char_boundary(cs) && s.is_char_boundary(ce));
+        }
+    }
 }

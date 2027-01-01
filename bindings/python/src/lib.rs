@@ -12,13 +12,14 @@ use rayon::prelude::*;
 use rustchunk_ast::{AstLanguage, AstSplitter};
 use rustchunk_core::io::{load_file, IoError, ReusableBuffer, MMAP_THRESHOLD};
 use rustchunk_core::merge::merge_spans;
+use rustchunk_core::metadata::compute_markdown_table_headers;
 use rustchunk_core::parallel::{
     chunk_files_parallel, chunk_large_slice_parallel, chunk_large_slice_parallel_with_metadata,
 };
 use rustchunk_core::text::TextSplitter;
 use rustchunk_core::{
-    diff_chunks as core_diff_chunks, ChunkConfig, ChunkDiff, ChunkError, ChunkIndex, ChunkMeta,
-    Splitter, TokenSizer,
+    diff_chunks as core_diff_chunks, materialize_chunk_text, ChunkConfig, ChunkDiff, ChunkError,
+    ChunkIndex, ChunkKind, ChunkMeta, HtmlSplitter, JsonSplitter, Splitter, TokenSizer,
 };
 use rustchunk_token::FastSimdEstimator;
 
@@ -385,6 +386,17 @@ impl ChunkResult {
         )
     }
 
+    #[getter]
+    fn table_headers(&self) -> Option<Vec<Option<String>>> {
+        let meta = self.meta.as_ref()?;
+        let n = self.index.len();
+        Some(
+            (0..n)
+                .map(|i| meta.table_header(i).map(str::to_owned))
+                .collect(),
+        )
+    }
+
     fn __len__(&self) -> usize {
         self.index.len()
     }
@@ -541,6 +553,12 @@ fn run_chunk(
             chunk_large_slice_parallel(bytes, &sp, sizer, &config, &mut merged)
                 .map_err(map_chunk_error)?;
         }
+        "html" | "htm" => {
+            HtmlSplitter::new(config).split_into(bytes, sizer, &mut merged);
+        }
+        "json" | "openapi" => {
+            JsonSplitter::new(config).split_into(bytes, sizer, &mut merged);
+        }
         other => {
             if let Some(lang) = AstLanguage::from_name(other) {
                 AstSplitter::new(lang, config).split_into(bytes, sizer, &mut raw);
@@ -572,6 +590,12 @@ fn run_chunk_with_metadata(
             chunk_large_slice_parallel_with_metadata(bytes, &sp, sizer, &config)
                 .map_err(map_chunk_error)
         }
+        "html" | "htm" => HtmlSplitter::new(config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
+        "json" | "openapi" => JsonSplitter::new(config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
         other => {
             if let Some(lang) = AstLanguage::from_name(other) {
                 AstSplitter::new(lang, config)
@@ -629,6 +653,24 @@ fn chunk_text<'py>(
     let sizer = build_sizer(tokenizer)?;
     let bytes = text.as_bytes();
     let idx = py.allow_threads(|| run_chunk(bytes, cfg, mode, sizer.as_ref()))?;
+    if mode == "markdown" && idx.kinds.contains(&(ChunkKind::Table as u8)) {
+        let mut meta = ChunkMeta::new();
+        compute_markdown_table_headers(bytes, &idx, &mut meta);
+        let n = idx.len();
+        // SAFETY: same PyList_New + PyList_SetItem ownership transfer as `build_py_str_list`.
+        unsafe {
+            let list_ptr = ffi::PyList_New(n as isize);
+            if list_ptr.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            for i in 0..n {
+                let s = materialize_chunk_text(bytes, &idx, Some(&meta), i);
+                let item = PyString::new(py, s.as_ref());
+                ffi::PyList_SetItem(list_ptr, i as isize, item.into_ptr());
+            }
+            return Ok(Bound::from_owned_ptr(py, list_ptr).downcast_into_unchecked::<PyList>());
+        }
+    }
     build_py_str_list(py, text, &idx)
 }
 
@@ -690,6 +732,14 @@ fn chunk_files(
                                     {
                                         TextSplitter::new(true, cfg)
                                             .split_with_metadata(&view, sizer.as_ref())?
+                                    } else if ext.eq_ignore_ascii_case("html")
+                                        || ext.eq_ignore_ascii_case("htm")
+                                    {
+                                        HtmlSplitter::new(cfg)
+                                            .split_with_metadata(&view, sizer.as_ref())?
+                                    } else if ext.eq_ignore_ascii_case("json") {
+                                        JsonSplitter::new(cfg)
+                                            .split_with_metadata(&view, sizer.as_ref())?
                                     } else {
                                         TextSplitter::new(false, cfg)
                                             .split_with_metadata(&view, sizer.as_ref())?
@@ -725,6 +775,12 @@ fn chunk_files(
                 }
                 if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
                     return Box::new(TextSplitter::new(true, cfg));
+                }
+                if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+                    return Box::new(HtmlSplitter::new(cfg));
+                }
+                if ext.eq_ignore_ascii_case("json") {
+                    return Box::new(JsonSplitter::new(cfg));
                 }
             }
             Box::new(TextSplitter::new(false, cfg))

@@ -8,7 +8,10 @@ use rustchunk_ast::{AstLanguage, AstSplitter};
 use rustchunk_core::io::{load_file, ReusableBuffer, MMAP_THRESHOLD};
 use rustchunk_core::parallel::chunk_files_parallel;
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, Splitter, TokenSizer};
+use rustchunk_core::{
+    ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, HtmlSplitter, JsonSplitter, Splitter,
+    TokenSizer,
+};
 use rustchunk_token::FastSimdEstimator;
 use walkdir::WalkDir;
 
@@ -17,6 +20,10 @@ enum Mode {
     Auto,
     Text,
     Markdown,
+    #[value(alias = "htm")]
+    Html,
+    #[value(alias = "openapi")]
+    Json,
     Code,
 }
 
@@ -126,6 +133,8 @@ fn make_splitter(path: &Path, mode: Mode, config: ChunkConfig) -> Box<dyn Splitt
     match mode {
         Mode::Text => Box::new(TextSplitter::new(false, config)),
         Mode::Markdown => Box::new(TextSplitter::new(true, config)),
+        Mode::Html => Box::new(HtmlSplitter::new(config)),
+        Mode::Json => Box::new(JsonSplitter::new(config)),
         Mode::Code => {
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                 if let Some(lang) = AstLanguage::from_extension(ext) {
@@ -141,6 +150,12 @@ fn make_splitter(path: &Path, mode: Mode, config: ChunkConfig) -> Box<dyn Splitt
                 }
                 if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
                     return Box::new(TextSplitter::new(true, config));
+                }
+                if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+                    return Box::new(HtmlSplitter::new(config));
+                }
+                if ext.eq_ignore_ascii_case("json") {
+                    return Box::new(JsonSplitter::new(config));
                 }
             }
             Box::new(TextSplitter::new(false, config))
@@ -158,6 +173,8 @@ fn split_file_with_metadata(
     match mode {
         Mode::Text => TextSplitter::new(false, config).split_with_metadata(bytes, sizer),
         Mode::Markdown => TextSplitter::new(true, config).split_with_metadata(bytes, sizer),
+        Mode::Html => HtmlSplitter::new(config).split_with_metadata(bytes, sizer),
+        Mode::Json => JsonSplitter::new(config).split_with_metadata(bytes, sizer),
         Mode::Code => {
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                 if let Some(lang) = AstLanguage::from_extension(ext) {
@@ -175,6 +192,12 @@ fn split_file_with_metadata(
                 }
                 if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
                     return TextSplitter::new(true, config).split_with_metadata(bytes, sizer);
+                }
+                if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+                    return HtmlSplitter::new(config).split_with_metadata(bytes, sizer);
+                }
+                if ext.eq_ignore_ascii_case("json") {
+                    return JsonSplitter::new(config).split_with_metadata(bytes, sizer);
                 }
             }
             TextSplitter::new(false, config).split_with_metadata(bytes, sizer)
@@ -295,6 +318,10 @@ fn main() -> io::Result<()> {
                                             write_json_escaped(&mut out, h)?;
                                         }
                                         out.write_all(b"]")?;
+                                    }
+                                    if let Some(th) = m.table_header(i) {
+                                        out.write_all(b",\"table_header\":")?;
+                                        write_json_escaped(&mut out, th)?;
                                     }
                                 }
                                 writeln!(out, "}}")?;

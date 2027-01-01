@@ -4,13 +4,14 @@
 //! Kept completely separate from [`ChunkIndex`] so the default zero-copy SoA
 //! fast path pays zero memory or CPU overhead when metadata is not requested.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
 use memchr::{memchr, memchr_iter};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::text::TextSplitter;
-use crate::ChunkIndex;
+use crate::{ChunkIndex, ChunkKind};
 
 /// Sentinel stored in [`ChunkMeta::symbol_ids`] and [`ChunkMeta::parent_symbol_ids`]
 /// when a chunk has no associated symbol or parent container.
@@ -29,6 +30,7 @@ pub struct ChunkMeta {
     pub parent_symbol_ids: Vec<u32>,
     pub heading_offsets: Vec<u32>,
     pub heading_ids: Vec<u32>,
+    pub table_header_ids: Vec<u32>,
     pub hashes: Vec<u64>,
 }
 
@@ -88,6 +90,16 @@ impl ChunkMeta {
         }
     }
 
+    #[inline]
+    pub fn table_header(&self, i: usize) -> Option<&str> {
+        let id = *self.table_header_ids.get(i)?;
+        if id == NO_META {
+            None
+        } else {
+            self.strings.get(id as usize).map(String::as_str)
+        }
+    }
+
     pub fn heading_path(&self, i: usize) -> Vec<&str> {
         if self.heading_offsets.len() <= i + 1 {
             return Vec::new();
@@ -122,7 +134,7 @@ impl ChunkMeta {
     }
 
     /// Builds a `HashMap` view of strings already stored in the arena.
-    fn build_intern_map(&self) -> HashMap<String, u32> {
+    pub(crate) fn build_intern_map(&self) -> HashMap<String, u32> {
         let mut map = HashMap::with_capacity(self.strings.len());
         for (i, s) in self.strings.iter().enumerate() {
             map.insert(s.clone(), i as u32);
@@ -367,6 +379,120 @@ pub fn attach_symbol_spans(spans: &[SymbolSpan], index: &ChunkIndex, meta: &mut 
             if let Some(ref parent) = sp.parent_symbol {
                 let parent_id = meta.intern_with_map(&mut intern_map, parent);
                 meta.parent_symbol_ids[i] = parent_id;
+            }
+        }
+    }
+}
+
+/// Materializes the UTF-8 text of chunk `i`, prepending `meta.table_header(i)` when present
+/// so split Markdown table continuation chunks arrive self-contained.
+pub fn materialize_chunk_text<'a>(
+    input: &'a [u8],
+    index: &ChunkIndex,
+    meta: Option<&ChunkMeta>,
+    i: usize,
+) -> Cow<'a, str> {
+    let s = index.starts[i] as usize;
+    let e = index.ends[i] as usize;
+    let raw_str = String::from_utf8_lossy(&input[s..e]);
+    if let Some(hdr) = meta.and_then(|m| m.table_header(i)) {
+        let mut combined = String::with_capacity(hdr.len() + raw_str.len());
+        combined.push_str(hdr);
+        combined.push_str(&raw_str);
+        Cow::Owned(combined)
+    } else {
+        raw_str
+    }
+}
+
+/// Computes interned GFM Markdown table headers (`header\ndelimiter\n`) for continuation
+/// `ChunkKind::Table` chunks.
+///
+/// Chunk 0 of a table already starts with the header and receives `NO_META`.
+/// Fast path: returns immediately if `index` contains no `ChunkKind::Table` entries.
+pub fn compute_markdown_table_headers(input: &[u8], index: &ChunkIndex, meta: &mut ChunkMeta) {
+    let n = index.len();
+    meta.table_header_ids.clear();
+    meta.table_header_ids.resize(n, NO_META);
+
+    let table_kind = ChunkKind::Table as u8;
+    if n == 0 || !index.kinds.contains(&table_kind) {
+        return;
+    }
+
+    // Collect `(table_start, header_end, table_end)` ranges outside fenced code blocks.
+    let mut tables: Vec<(usize, usize, usize)> = Vec::new();
+    let len = input.len();
+    let mut cursor = 0usize;
+    let mut in_fence: Option<u8> = None;
+
+    while cursor < len {
+        let (line_end, line_no_nl) = TextSplitter::next_line_bounds(input, cursor);
+
+        if let Some(fence_ch) = in_fence {
+            if TextSplitter::fence_marker(line_no_nl) == Some(fence_ch) {
+                in_fence = None;
+            }
+            cursor = line_end;
+            continue;
+        }
+
+        if let Some(fence_ch) = TextSplitter::fence_marker(line_no_nl) {
+            in_fence = Some(fence_ch);
+            cursor = line_end;
+            continue;
+        }
+
+        if TextSplitter::is_table_row(line_no_nl) && line_end < len {
+            let (delim_end, delim_no_nl) = TextSplitter::next_line_bounds(input, line_end);
+            if TextSplitter::is_gfm_table_delimiter(delim_no_nl) && delim_end < len {
+                let (first_body_end, first_body_no_nl) =
+                    TextSplitter::next_line_bounds(input, delim_end);
+                if TextSplitter::is_table_row(first_body_no_nl) {
+                    let table_start = cursor;
+                    let header_end = delim_end;
+                    let mut table_end = first_body_end;
+                    while table_end < len {
+                        let (r_end, r_no_nl) = TextSplitter::next_line_bounds(input, table_end);
+                        if !TextSplitter::is_table_row(r_no_nl) {
+                            break;
+                        }
+                        table_end = r_end;
+                    }
+                    tables.push((table_start, header_end, table_end));
+                    cursor = table_end;
+                    continue;
+                }
+            }
+        }
+
+        cursor = line_end;
+    }
+
+    if tables.is_empty() {
+        return;
+    }
+
+    let mut intern_map = meta.build_intern_map();
+    for i in 0..n {
+        if index.kinds[i] != table_kind {
+            continue;
+        }
+        let s = index.starts[i] as usize;
+        let ti = tables.partition_point(|&(_, _, te)| te <= s);
+        if ti < tables.len() {
+            let (ts, he, te) = tables[ti];
+            if s >= he && s < te {
+                let hdr_bytes = &input[ts..he];
+                let hdr_lossy = String::from_utf8_lossy(hdr_bytes);
+                let id = if hdr_lossy.ends_with('\n') {
+                    meta.intern_with_map(&mut intern_map, hdr_lossy.as_ref())
+                } else {
+                    let mut owned = hdr_lossy.into_owned();
+                    owned.push('\n');
+                    meta.intern_with_map(&mut intern_map, &owned)
+                };
+                meta.table_header_ids[i] = id;
             }
         }
     }

@@ -80,6 +80,7 @@ export interface ChunkResult {
   symbols?: Array<string | undefined | null>
   parentSymbols?: Array<string | undefined | null>
   headingPaths?: Array<Array<string>>
+  tableHeaders?: Array<string | undefined | null>
 }
 
 /** Synchronous chunking returning UTF-8 string slices. */
@@ -115,4 +116,5 @@ export interface FileTextChunkResult {
   symbols?: Array<string | undefined | null>
   parentSymbols?: Array<string | undefined | null>
   headingPaths?: Array<Array<string>>
+  tableHeaders?: Array<string | undefined | null>
 }

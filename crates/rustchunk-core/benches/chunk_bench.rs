@@ -1,7 +1,9 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
 use rustchunk_core::merge::merge_spans;
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, Splitter, TokenSizer};
+use rustchunk_core::{
+    ChunkConfig, ChunkIndex, ChunkKind, HtmlSplitter, JsonSplitter, Splitter, TokenSizer,
+};
 
 struct FastBenchSizer;
 impl TokenSizer for FastBenchSizer {
@@ -132,12 +134,60 @@ fn bench_compute_chunk_hashes(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_html_split(c: &mut Criterion) {
+    let unit = "<article><h1>Section Title</h1><script>const noise = 123;</script><p>Fast zero-copy HTML semantic block splitting with heading breadcrumbs.</p><ul><li>Item one</li><li>Item two</li></ul></article>\n";
+    let data = unit.repeat(6_000);
+    let bytes = data.as_bytes();
+    let cfg = ChunkConfig::default();
+    let splitter = HtmlSplitter::new(cfg);
+
+    let mut group = c.benchmark_group("html_split");
+    group.throughput(Throughput::Bytes(bytes.len() as u64));
+    group.bench_function("semantic_blocks", |b| {
+        b.iter(|| {
+            let idx = splitter.split(black_box(bytes), &FastBenchSizer).unwrap();
+            black_box(idx.len())
+        });
+    });
+    group.finish();
+}
+
+fn bench_json_openapi_split(c: &mut Criterion) {
+    let mut entries = String::new();
+    for i in 0..1_500 {
+        if i > 0 {
+            entries.push(',');
+        }
+        entries.push_str(&format!(
+            "\"/v1/resource-{i}\":{{\"get\":{{\"summary\":\"Fetch resource {i} details\"}},\"post\":{{\"summary\":\"Create resource {i} record\"}}}}"
+        ));
+    }
+    let data = format!(
+        "{{\"openapi\":\"3.1.0\",\"info\":{{\"title\":\"Bench API\",\"version\":\"1.0.0\"}},\"paths\":{{{entries}}}}}"
+    );
+    let bytes = data.as_bytes();
+    let cfg = ChunkConfig::default();
+    let splitter = JsonSplitter::new(cfg);
+
+    let mut group = c.benchmark_group("json_openapi_split");
+    group.throughput(Throughput::Bytes(bytes.len() as u64));
+    group.bench_function("openapi_paths", |b| {
+        b.iter(|| {
+            let idx = splitter.split(black_box(bytes), &FastBenchSizer).unwrap();
+            black_box(idx.len())
+        });
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_english_markdown,
     bench_multilingual_persian,
     bench_oversized_prose,
     bench_soa_merge,
-    bench_compute_chunk_hashes
+    bench_compute_chunk_hashes,
+    bench_html_split,
+    bench_json_openapi_split
 );
 criterion_main!(benches);

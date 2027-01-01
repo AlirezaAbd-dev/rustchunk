@@ -201,3 +201,93 @@ fn cli_metadata_jsonl_flag() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_auto_detects_html_json_and_md_table_headers() {
+    let dir = std::env::temp_dir().join(format!(
+        "rustchunk_cli_phase2_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let html_path = dir.join("page.html");
+    std::fs::write(
+        &html_path,
+        "<html><head><script>secret()</script></head><body><h1>Docs</h1><p>Hello HTML.</p></body></html>",
+    )
+    .unwrap();
+    let json_path = dir.join("api.json");
+    std::fs::write(
+        &json_path,
+        r#"{"openapi":"3.1.0","paths":{"/v1/items":{"get":{"summary":"List items with pagination and filtering support"},"post":{"summary":"Create an item in the store with full validation"}}}}"#,
+    )
+    .unwrap();
+    let md_path = dir.join("table.md");
+    std::fs::write(
+        &md_path,
+        "| Key | Value |\n| --- | --- |\n| alpha | 1000 |\n| beta | 2000 |\n| gamma | 3000 |\n| delta | 4000 |\n",
+    )
+    .unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_rustchunk");
+
+    let html_out = Command::new(exe)
+        .arg(&html_path)
+        .args([
+            "--format",
+            "jsonl",
+            "--metadata",
+            "--max-tokens",
+            "8",
+            "--min-tokens",
+            "0",
+        ])
+        .output()
+        .expect("run cli html");
+    assert!(html_out.status.success());
+    let html_str = String::from_utf8(html_out.stdout).unwrap();
+    assert!(html_str.contains("\"kind\":5"));
+    assert!(html_str.contains("\"heading_path\":[\"Docs\"]"));
+
+    let json_out = Command::new(exe)
+        .arg(&json_path)
+        .args([
+            "--format",
+            "jsonl",
+            "--metadata",
+            "--max-tokens",
+            "32",
+            "--min-tokens",
+            "0",
+        ])
+        .output()
+        .expect("run cli json");
+    assert!(json_out.status.success());
+    let json_str = String::from_utf8(json_out.stdout).unwrap();
+    assert!(json_str.contains("\"kind\":6"));
+    assert!(json_str.contains("\"symbol\":\"post\""));
+    assert!(json_str.contains("\"parent_symbol\":\"/v1/items\""));
+
+    let md_out = Command::new(exe)
+        .arg(&md_path)
+        .args([
+            "--format",
+            "jsonl",
+            "--metadata",
+            "--max-tokens",
+            "18",
+            "--min-tokens",
+            "0",
+        ])
+        .output()
+        .expect("run cli md table");
+    assert!(md_out.status.success());
+    let md_str = String::from_utf8(md_out.stdout).unwrap();
+    assert!(md_str.contains("\"kind\":4"));
+    assert!(md_str.contains("\"table_header\":\"| Key | Value |\\n| --- | --- |\\n\""));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

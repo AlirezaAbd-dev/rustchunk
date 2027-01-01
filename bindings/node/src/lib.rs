@@ -6,13 +6,14 @@ use rayon::prelude::*;
 use rustchunk_ast::{AstLanguage, AstSplitter};
 use rustchunk_core::io::{load_file, IoError, ReusableBuffer};
 use rustchunk_core::merge::merge_spans;
+use rustchunk_core::metadata::compute_markdown_table_headers;
 use rustchunk_core::parallel::{
     chunk_files_parallel, chunk_large_slice_parallel, chunk_large_slice_parallel_with_metadata,
 };
 use rustchunk_core::text::TextSplitter;
 use rustchunk_core::{
-    chunk_bytes, diff_chunks as core_diff_chunks, ChunkConfig, ChunkError, ChunkIndex, ChunkMeta,
-    Splitter, TokenSizer,
+    chunk_bytes, diff_chunks as core_diff_chunks, materialize_chunk_text, ChunkConfig, ChunkError,
+    ChunkIndex, ChunkKind, ChunkMeta, HtmlSplitter, JsonSplitter, Splitter, TokenSizer,
 };
 use rustchunk_token::FastSimdEstimator;
 
@@ -42,6 +43,7 @@ pub struct ChunkResult {
     pub symbols: Option<Vec<Option<String>>>,
     pub parent_symbols: Option<Vec<Option<String>>>,
     pub heading_paths: Option<Vec<Vec<String>>>,
+    pub table_headers: Option<Vec<Option<String>>>,
 }
 
 type ConvertedMeta = (
@@ -51,11 +53,12 @@ type ConvertedMeta = (
     Option<Vec<Option<String>>>,
     Option<Vec<Option<String>>>,
     Option<Vec<Vec<String>>>,
+    Option<Vec<Option<String>>>,
 );
 
 fn convert_meta(meta: Option<ChunkMeta>, len: usize) -> ConvertedMeta {
     match meta {
-        None => (None, None, None, None, None, None),
+        None => (None, None, None, None, None, None, None),
         Some(m) => {
             let symbols: Vec<Option<String>> =
                 (0..len).map(|i| m.symbol(i).map(str::to_owned)).collect();
@@ -65,6 +68,9 @@ fn convert_meta(meta: Option<ChunkMeta>, len: usize) -> ConvertedMeta {
             let heading_paths: Vec<Vec<String>> = (0..len)
                 .map(|i| m.heading_path(i).into_iter().map(str::to_owned).collect())
                 .collect();
+            let table_headers: Vec<Option<String>> = (0..len)
+                .map(|i| m.table_header(i).map(str::to_owned))
+                .collect();
             (
                 Some(Uint32Array::new(m.line_starts)),
                 Some(Uint32Array::new(m.line_ends)),
@@ -72,6 +78,7 @@ fn convert_meta(meta: Option<ChunkMeta>, len: usize) -> ConvertedMeta {
                 Some(symbols),
                 Some(parent_symbols),
                 Some(heading_paths),
+                Some(table_headers),
             )
         }
     }
@@ -90,12 +97,13 @@ impl ChunkResult {
             symbols: None,
             parent_symbols: None,
             heading_paths: None,
+            table_headers: None,
         }
     }
 
     fn from_index_and_meta(index: ChunkIndex, meta: Option<ChunkMeta>) -> Self {
         let len = index.len();
-        let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths) =
+        let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths, table_headers) =
             convert_meta(meta, len);
         Self {
             starts: Uint32Array::new(index.starts),
@@ -108,6 +116,7 @@ impl ChunkResult {
             symbols,
             parent_symbols,
             heading_paths,
+            table_headers,
         }
     }
 }
@@ -139,6 +148,7 @@ pub struct FileTextChunkResult {
     pub symbols: Option<Vec<Option<String>>>,
     pub parent_symbols: Option<Vec<Option<String>>>,
     pub heading_paths: Option<Vec<Vec<String>>>,
+    pub table_headers: Option<Vec<Option<String>>>,
 }
 
 /// Zero-copy incremental diff result exposing `Uint32Array` index columns.
@@ -224,7 +234,7 @@ fn resolve_mode(options: Option<&ChunkOptions>, default_mode: &str) -> Result<St
         .unwrap_or(default_mode)
         .to_ascii_lowercase();
     match mode.as_str() {
-        "auto" | "text" | "markdown" | "code" => Ok(mode),
+        "auto" | "text" | "markdown" | "html" | "htm" | "json" | "openapi" | "code" => Ok(mode),
         other if AstLanguage::from_name(other).is_some() => Ok(mode),
         other => Err(Error::new(
             Status::InvalidArg,
@@ -317,6 +327,12 @@ fn run_chunk(
             chunk_large_slice_parallel(bytes, &sp, sizer, &config, &mut merged)
                 .map_err(map_chunk_error)?;
         }
+        "html" | "htm" => {
+            HtmlSplitter::new(config).split_into(bytes, sizer, &mut merged);
+        }
+        "json" | "openapi" => {
+            JsonSplitter::new(config).split_into(bytes, sizer, &mut merged);
+        }
         other => {
             if let Some(lang) = AstLanguage::from_name(other) {
                 AstSplitter::new(lang, config).split_into(bytes, sizer, &mut raw);
@@ -337,6 +353,8 @@ fn make_file_splitter(path: &Path, mode: &str, config: ChunkConfig) -> Box<dyn S
     match mode {
         "text" => Box::new(TextSplitter::new(false, config)),
         "markdown" => Box::new(TextSplitter::new(true, config)),
+        "html" | "htm" => Box::new(HtmlSplitter::new(config)),
+        "json" | "openapi" => Box::new(JsonSplitter::new(config)),
         "code" => {
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                 if let Some(lang) = AstLanguage::from_extension(ext) {
@@ -352,6 +370,12 @@ fn make_file_splitter(path: &Path, mode: &str, config: ChunkConfig) -> Box<dyn S
                 }
                 if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
                     return Box::new(TextSplitter::new(true, config));
+                }
+                if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+                    return Box::new(HtmlSplitter::new(config));
+                }
+                if ext.eq_ignore_ascii_case("json") {
+                    return Box::new(JsonSplitter::new(config));
                 }
             }
             Box::new(TextSplitter::new(false, config))
@@ -394,6 +418,12 @@ fn run_chunk_with_metadata(
             chunk_large_slice_parallel_with_metadata(bytes, &sp, sizer, &config)
                 .map_err(map_chunk_error)
         }
+        "html" | "htm" => HtmlSplitter::new(config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
+        "json" | "openapi" => JsonSplitter::new(config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
         other => {
             if let Some(lang) = AstLanguage::from_name(other) {
                 AstSplitter::new(lang, config)
@@ -423,6 +453,12 @@ fn split_file_with_metadata(
         "markdown" => TextSplitter::new(true, config)
             .split_with_metadata(bytes, sizer)
             .map_err(map_chunk_error),
+        "html" | "htm" => HtmlSplitter::new(config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
+        "json" | "openapi" => JsonSplitter::new(config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
         "code" => {
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                 if let Some(lang) = AstLanguage::from_extension(ext) {
@@ -444,6 +480,16 @@ fn split_file_with_metadata(
                 }
                 if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
                     return TextSplitter::new(true, config)
+                        .split_with_metadata(bytes, sizer)
+                        .map_err(map_chunk_error);
+                }
+                if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+                    return HtmlSplitter::new(config)
+                        .split_with_metadata(bytes, sizer)
+                        .map_err(map_chunk_error);
+                }
+                if ext.eq_ignore_ascii_case("json") {
+                    return JsonSplitter::new(config)
                         .split_with_metadata(bytes, sizer)
                         .map_err(map_chunk_error);
                 }
@@ -505,6 +551,13 @@ pub fn chunk_text_sync(
     let sizer = build_sizer(&tokenizer)?;
     let bytes = input_as_bytes(&input);
     let idx = run_chunk(bytes, config, &mode, sizer.as_ref())?;
+    let table_meta = if idx.kinds.contains(&(ChunkKind::Table as u8)) {
+        let mut m = ChunkMeta::new();
+        compute_markdown_table_headers(bytes, &idx, &mut m);
+        Some(m)
+    } else {
+        None
+    };
 
     let mut out = Vec::with_capacity(idx.len());
     for i in 0..idx.len() {
@@ -516,13 +569,13 @@ pub fn chunk_text_sync(
                 format!("chunk offset out of bounds: {s}..{e} (len={})", bytes.len()),
             )
         })?;
-        let text = std::str::from_utf8(slice).map_err(|err| {
+        std::str::from_utf8(slice).map_err(|err| {
             Error::new(
                 Status::InvalidArg,
                 format!("chunk {i} is not valid UTF-8: {err}"),
             )
         })?;
-        out.push(text.to_owned());
+        out.push(materialize_chunk_text(bytes, &idx, table_meta.as_ref(), i).into_owned());
     }
     Ok(out)
 }
@@ -725,6 +778,17 @@ impl Task for ChunkFilesTextTask {
                         (std::mem::take(idx), None)
                     };
 
+                    let table_header_meta = if out_meta.is_none()
+                        && out_idx.kinds.contains(&(ChunkKind::Table as u8))
+                    {
+                        let mut m = ChunkMeta::new();
+                        compute_markdown_table_headers(bytes, &out_idx, &mut m);
+                        Some(m)
+                    } else {
+                        None
+                    };
+                    let active_meta = out_meta.as_ref().or(table_header_meta.as_ref());
+
                     let mut chunks = Vec::with_capacity(out_idx.len());
                     for i in 0..out_idx.len() {
                         let s = out_idx.starts[i] as usize;
@@ -739,7 +803,7 @@ impl Task for ChunkFilesTextTask {
                                 ),
                             )
                         })?;
-                        let text = std::str::from_utf8(slice).map_err(|err| {
+                        std::str::from_utf8(slice).map_err(|err| {
                             Error::new(
                                 Status::InvalidArg,
                                 format!(
@@ -748,7 +812,9 @@ impl Task for ChunkFilesTextTask {
                                 ),
                             )
                         })?;
-                        chunks.push(text.to_owned());
+                        chunks.push(
+                            materialize_chunk_text(bytes, &out_idx, active_meta, i).into_owned(),
+                        );
                     }
 
                     Ok((
@@ -769,8 +835,15 @@ impl Task for ChunkFilesTextTask {
             .into_iter()
             .map(|(path, chunks, idx, meta)| {
                 let length = idx.len() as u32;
-                let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths) =
-                    convert_meta(meta, idx.len());
+                let (
+                    line_starts,
+                    line_ends,
+                    hashes,
+                    symbols,
+                    parent_symbols,
+                    heading_paths,
+                    table_headers,
+                ) = convert_meta(meta, idx.len());
                 FileTextChunkResult {
                     path,
                     chunks,
@@ -785,6 +858,7 @@ impl Task for ChunkFilesTextTask {
                     symbols,
                     parent_symbols,
                     heading_paths,
+                    table_headers,
                 }
             })
             .collect())

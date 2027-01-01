@@ -6,7 +6,8 @@ use rayon::prelude::*;
 use crate::io::{load_file, ReusableBuffer, MMAP_THRESHOLD};
 use crate::merge::merge_spans;
 use crate::metadata::{
-    compute_chunk_hashes, compute_line_numbers, compute_markdown_headings, ChunkMeta,
+    compute_chunk_hashes, compute_line_numbers, compute_markdown_headings,
+    compute_markdown_table_headers, ChunkMeta,
 };
 use crate::text::TextSplitter;
 use crate::{validate_input_len, ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
@@ -56,8 +57,12 @@ where
                 let bytes = view.len();
                 validate_input_len(bytes)?;
                 let splitter = make_splitter(path);
-                splitter.split_into(&view, sizer, raw);
-                merge_spans(raw, config, merged);
+                if splitter.emits_merged() {
+                    splitter.split_into(&view, sizer, merged);
+                } else {
+                    splitter.split_into(&view, sizer, raw);
+                    merge_spans(raw, config, merged);
+                }
 
                 let chunks = merged.len();
                 Ok(FileChunkResult {
@@ -132,6 +137,7 @@ pub fn chunk_slice_parallel_with_threshold_and_metadata(
     compute_line_numbers(input, &out, &mut meta);
     if splitter.markdown {
         compute_markdown_headings(input, &out, &mut meta);
+        compute_markdown_table_headers(input, &out, &mut meta);
     }
     meta.hashes = compute_chunk_hashes(input, &out);
     Ok((out, meta))

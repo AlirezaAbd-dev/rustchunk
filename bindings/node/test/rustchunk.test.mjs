@@ -453,3 +453,72 @@ test("xxh3 hashes (BigUint64Array) and multiset diffChunks with line-shift stabi
   assert.ok(d1.added.length >= 1);
   assert.equal(d1.removed.length, 0);
 });
+
+test("markdown table headers, html, and json/openapi modes", async () => {
+  const tableMd = [
+    "| Key | Value |",
+    "| --- | ----- |",
+    "| alpha | 1000 |",
+    "| beta  | 2000 |",
+    "| gamma | 3000 |",
+    "| delta | 4000 |",
+    "",
+  ].join("\n");
+  const tMeta = chunkOffsetsSync(tableMd, {
+    maxTokens: 18,
+    minTokens: 0,
+    mode: "markdown",
+    includeMetadata: true,
+  });
+  assert.ok(Array.isArray(tMeta.tableHeaders));
+  assert.equal(tMeta.tableHeaders[0], null);
+  assert.equal(tMeta.tableHeaders[1], "| Key | Value |\n| --- | ----- |\n");
+  const tTexts = chunkTextSync(tableMd, { maxTokens: 18, minTokens: 0, mode: "markdown" });
+  assert.ok(tTexts.length >= 2);
+  assert.ok(tTexts[1].startsWith("| Key | Value |\n| --- | ----- |\n"));
+
+  const html =
+    "<html><head><script>secret()</script></head><body><h1>Docs</h1><p>Hello HTML.</p></body></html>";
+  const hRes = chunkOffsetsSync(Buffer.from(html, "utf8"), {
+    maxTokens: 8,
+    minTokens: 0,
+    mode: "html",
+    includeMetadata: true,
+  });
+  assert.ok(Array.from(hRes.kinds).every((k) => k === 5));
+  assert.ok(hRes.headingPaths.some((p) => p.includes("Docs")));
+
+  const openapi =
+    '{"openapi":"3.1.0","paths":{"/v1/items":{"get":{"summary":"List items with pagination and filtering support"},"post":{"summary":"Create an item in the store with full validation"}}}}';
+  const jRes = chunkOffsetsSync(Buffer.from(openapi, "utf8"), {
+    maxTokens: 32,
+    minTokens: 0,
+    mode: "openapi",
+    includeMetadata: true,
+  });
+  assert.ok(Array.from(jRes.kinds).every((k) => k === 6));
+  assert.ok(jRes.symbols.includes("post"));
+  assert.ok(jRes.parentSymbols.includes("/v1/items"));
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "rustchunk-phase2-"));
+  try {
+    const mdPath = path.join(tmpDir, "table.md");
+    const htmlPath = path.join(tmpDir, "page.html");
+    const jsonPath = path.join(tmpDir, "api.json");
+    await fs.writeFile(mdPath, tableMd, "utf8");
+    await fs.writeFile(htmlPath, html, "utf8");
+    await fs.writeFile(jsonPath, openapi, "utf8");
+    const out = await chunkFilesText([mdPath, htmlPath, jsonPath], {
+      maxTokens: 18,
+      minTokens: 0,
+      includeMetadata: true,
+    });
+    assert.ok(out[0].chunks.length >= 2);
+    assert.ok(out[0].chunks[1].startsWith("| Key | Value |\n| --- | ----- |\n"));
+    assert.equal(out[0].tableHeaders[1], "| Key | Value |\n| --- | ----- |\n");
+    assert.ok(Array.from(out[1].kinds).every((k) => k === 5));
+    assert.ok(Array.from(out[2].kinds).every((k) => k === 6));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

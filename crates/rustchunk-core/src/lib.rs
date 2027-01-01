@@ -27,14 +27,22 @@
 //! assert!(!out.is_empty());
 //! ```
 
+pub mod html;
 pub mod io;
+pub mod json;
 pub mod merge;
 pub mod metadata;
 pub mod parallel;
 pub mod text;
 
-pub use metadata::{compute_chunk_hashes, diff_chunks, ChunkDiff, ChunkMeta, SymbolSpan, NO_META};
+pub use html::HtmlSplitter;
+pub use json::JsonSplitter;
+pub use metadata::{
+    compute_chunk_hashes, diff_chunks, materialize_chunk_text, ChunkDiff, ChunkMeta, SymbolSpan,
+    NO_META,
+};
 
+#[non_exhaustive]
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ChunkKind {
@@ -42,6 +50,9 @@ pub enum ChunkKind {
     Heading = 1,
     CodeBlock = 2,
     AstSymbol = 3,
+    Table = 4,
+    HtmlBlock = 5,
+    JsonNode = 6,
 }
 
 impl From<u8> for ChunkKind {
@@ -51,6 +62,9 @@ impl From<u8> for ChunkKind {
             1 => ChunkKind::Heading,
             2 => ChunkKind::CodeBlock,
             3 => ChunkKind::AstSymbol,
+            4 => ChunkKind::Table,
+            5 => ChunkKind::HtmlBlock,
+            6 => ChunkKind::JsonNode,
             _ => ChunkKind::Plain,
         }
     }
@@ -211,6 +225,14 @@ impl<'a> PreparedSizer<'a> {
 
 pub trait Splitter: Sync {
     fn split_into(&self, input: &[u8], sizer: &dyn TokenSizer, out: &mut ChunkIndex);
+
+    /// Returns `true` when this splitter already emits merged, budget-respecting chunks
+    /// so callers (`chunk_bytes`, `chunk_file`, `chunk_files_parallel`) skip the redundant
+    /// `merge_spans` pass.
+    #[inline]
+    fn emits_merged(&self) -> bool {
+        false
+    }
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -241,9 +263,14 @@ pub fn chunk_bytes(
     out: &mut ChunkIndex,
 ) -> Result<(), ChunkError> {
     validate_input_len(input.len())?;
-    let mut raw = ChunkIndex::new();
-    splitter.split_into(input, sizer, &mut raw);
-    merge::merge_spans(&raw, config, out);
+    if splitter.emits_merged() {
+        out.clear();
+        splitter.split_into(input, sizer, out);
+    } else {
+        let mut raw = ChunkIndex::new();
+        splitter.split_into(input, sizer, &mut raw);
+        merge::merge_spans(&raw, config, out);
+    }
     Ok(())
 }
 
@@ -259,9 +286,14 @@ pub fn chunk_file(
     let view = io::load_file(path, &mut buf)?;
     let len = view.len();
     validate_input_len(len)?;
-    let mut raw = ChunkIndex::new();
-    splitter.split_into(&view, sizer, &mut raw);
-    merge::merge_spans(&raw, config, out);
+    if splitter.emits_merged() {
+        out.clear();
+        splitter.split_into(&view, sizer, out);
+    } else {
+        let mut raw = ChunkIndex::new();
+        splitter.split_into(&view, sizer, &mut raw);
+        merge::merge_spans(&raw, config, out);
+    }
     Ok(len)
 }
 

@@ -56,6 +56,7 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
     const syms: Array<string | null | undefined> | undefined = f.symbols;
     const psyms: Array<string | null | undefined> | undefined = f.parentSymbols;
     const hps: Array<Array<string>> | undefined = f.headingPaths;
+    const ths: Array<string | null | undefined> | undefined = f.tableHeaders;
     console.log(
       f.path,
       first,
@@ -70,6 +71,7 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
       syms,
       psyms,
       hps,
+      ths,
     );
   }
 

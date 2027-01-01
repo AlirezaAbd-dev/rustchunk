@@ -24,13 +24,16 @@ pub fn merge_spans(src: &ChunkIndex, config: &ChunkConfig, out: &mut ChunkIndex)
     let mut prev_span_end = 0usize;
     let mut last_span_end = 0usize;
 
+    let table_kind = ChunkKind::Table as u8;
     let mut i = 0usize;
     while i < n {
         let mut sum = lens[i] as u32;
         let mut j = i + 1;
-        while j < n && sum + (lens[j] as u32) <= max_tok {
-            sum += lens[j] as u32;
-            j += 1;
+        if kinds[i] != table_kind {
+            while j < n && kinds[j] != table_kind && sum + (lens[j] as u32) <= max_tok {
+                sum += lens[j] as u32;
+                j += 1;
+            }
         }
 
         let chunk_start = starts[i];
@@ -46,7 +49,7 @@ pub fn merge_spans(src: &ChunkIndex, config: &ChunkConfig, out: &mut ChunkIndex)
             break;
         }
 
-        if overlap_tok == 0 {
+        if overlap_tok == 0 || kinds[i] == table_kind {
             i = j;
         } else {
             // Walk backward from j over token_lens to include up to `overlap_tok` tokens.
@@ -69,19 +72,22 @@ pub fn merge_spans(src: &ChunkIndex, config: &ChunkConfig, out: &mut ChunkIndex)
     // excluding overlap spans already counted in the previous chunk.
     if min_tok > 0 && out.len() >= 2 {
         let last = out.len() - 1;
-        let last_tok = out.token_lens[last] as u32;
-        let prev_tok = out.token_lens[last - 1] as u32;
-        let unique_tail_tokens: u32 = lens[prev_span_end..last_span_end]
-            .iter()
-            .map(|&t| t as u32)
-            .sum();
-        if last_tok < min_tok && prev_tok + unique_tail_tokens <= max_tok {
-            out.ends[last - 1] = out.ends[last];
-            out.token_lens[last - 1] = (prev_tok + unique_tail_tokens).min(u16::MAX as u32) as u16;
-            out.starts.pop();
-            out.ends.pop();
-            out.token_lens.pop();
-            out.kinds.pop();
+        if out.kinds[last] != table_kind && out.kinds[last - 1] != table_kind {
+            let last_tok = out.token_lens[last] as u32;
+            let prev_tok = out.token_lens[last - 1] as u32;
+            let unique_tail_tokens: u32 = lens[prev_span_end..last_span_end]
+                .iter()
+                .map(|&t| t as u32)
+                .sum();
+            if last_tok < min_tok && prev_tok + unique_tail_tokens <= max_tok {
+                out.ends[last - 1] = out.ends[last];
+                out.token_lens[last - 1] =
+                    (prev_tok + unique_tail_tokens).min(u16::MAX as u32) as u16;
+                out.starts.pop();
+                out.ends.pop();
+                out.token_lens.pop();
+                out.kinds.pop();
+            }
         }
     }
 }

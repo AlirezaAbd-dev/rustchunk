@@ -5,6 +5,10 @@ TokenizerKind = Literal["heuristic", "cl100k", "o200k"]
 ChunkMode = Literal[
     "text",
     "markdown",
+    "html",
+    "htm",
+    "json",
+    "openapi",
     "python",
     "py",
     "ts",
@@ -54,6 +58,8 @@ class ChunkResult:
     def parent_symbols(self) -> list[str | None] | None: ...
     @property
     def heading_paths(self) -> list[list[str]] | None: ...
+    @property
+    def table_headers(self) -> list[str | None] | None: ...
     def __len__(self) -> int: ...
     def extract_texts(self, data: bytes) -> list[str]: ...
     def extract_bytes(self, data: bytes) -> list[bytes]: ...
