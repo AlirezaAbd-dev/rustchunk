@@ -1,10 +1,10 @@
-use fastchunk_core::merge::merge_spans;
-use fastchunk_core::parallel::{
+use proptest::prelude::*;
+use rustchunk_core::merge::merge_spans;
+use rustchunk_core::parallel::{
     chunk_large_slice_parallel, chunk_slice_parallel_with_threshold, PARALLEL_SLICE_THRESHOLD,
 };
-use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, ChunkIndex, Splitter, TokenSizer};
-use proptest::prelude::*;
+use rustchunk_core::text::TextSplitter;
+use rustchunk_core::{ChunkConfig, ChunkIndex, Splitter, TokenSizer};
 
 struct ByteDiv4;
 

@@ -1,6 +1,6 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
-use fastchunk_core::TokenSizer;
-use fastchunk_token::FastSimdEstimator;
+use rustchunk_core::TokenSizer;
+use rustchunk_token::FastSimdEstimator;
 
 const ONE_MIB: usize = 1024 * 1024;
 
@@ -16,8 +16,8 @@ fn repeat_to_size(seed: &[u8], target: usize) -> Vec<u8> {
 
 fn bench_fast_simd_estimator(c: &mut Criterion) {
     let english_md = repeat_to_size(
-        b"# FastChunk Architecture\n\n\
-        FastChunk processes **large** Markdown documents, source files, and multilingual UTF-8 \
+        b"# RustChunk Architecture\n\n\
+        RustChunk processes **large** Markdown documents, source files, and multilingual UTF-8 \
         text at multi-gigabyte-per-second throughput with zero heap allocations on the hot path.\n\n\
         - Deterministic SIMD bitmask estimation across AVX2, NEON, and SWAR\n\
         - Word boundary carry propagation across 8-, 16-, and 32-byte lanes\n\

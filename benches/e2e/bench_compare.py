@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible end-to-end competitor benchmark harness for fastchunk.
+"""Reproducible end-to-end competitor benchmark harness for rustchunk.
 
 Each engine+mode runs in a freshly spawned Python subprocess that imports only
 the single target library and reads corpora from disk. Peak RSS is captured
@@ -29,7 +29,7 @@ MAX_TOKENS = 512
 OVERLAP_TOKENS = 64
 
 INSTALL_HINTS = {
-    "fastchunk": "cd bindings/python && maturin develop --release",
+    "rustchunk": "cd bindings/python && maturin develop --release",
     "chonkie": "pip install 'chonkie[code]'",
     "langchain-text-splitters": "pip install langchain-text-splitters tiktoken",
     "llama-index-core": "pip install llama-index-core",
@@ -150,44 +150,44 @@ def verify_chunks_utf8(chunks: list[str]) -> int:
 
 
 def run_worker(engine_id: str, corpus_dir: Path) -> None:
-    if engine_id.startswith("fastchunk:"):
-        import fastchunk
+    if engine_id.startswith("rustchunk:"):
+        import rustchunk
 
         # Preload in-memory corpora (A & B) outside the timed loop.
         md_bytes = (corpus_dir / "multilingual.md").read_bytes() if engine_id.endswith(":md") else b""
-        md_text = (corpus_dir / "multilingual.md").read_text(encoding="utf-8") if (engine_id.startswith("fastchunk:text:") and engine_id.endswith(":md")) else ""
+        md_text = (corpus_dir / "multilingual.md").read_text(encoding="utf-8") if (engine_id.startswith("rustchunk:text:") and engine_id.endswith(":md")) else ""
         code_paths = json.loads((corpus_dir / "code_paths.json").read_text(encoding="utf-8")) if engine_id.endswith(":code") else []
         small_paths = json.loads((corpus_dir / "small_paths.json").read_text(encoding="utf-8")) if engine_id.endswith(":small") else []
 
         def bench_fn() -> tuple[int, int]:
-            if engine_id == "fastchunk:offsets:heuristic:md":
-                res = fastchunk.chunk_offsets(
+            if engine_id == "rustchunk:offsets:heuristic:md":
+                res = rustchunk.chunk_offsets(
                     md_bytes, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, mode="markdown", tokenizer="heuristic"
                 )
                 return len(res), len(md_bytes)
-            if engine_id == "fastchunk:offsets:cl100k:md":
-                res = fastchunk.chunk_offsets(
+            if engine_id == "rustchunk:offsets:cl100k:md":
+                res = rustchunk.chunk_offsets(
                     md_bytes, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, mode="markdown", tokenizer="cl100k"
                 )
                 return len(res), len(md_bytes)
-            if engine_id == "fastchunk:bytes:heuristic:md":
-                chunks = fastchunk.chunk_text_bytes(
+            if engine_id == "rustchunk:bytes:heuristic:md":
+                chunks = rustchunk.chunk_text_bytes(
                     md_bytes, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, mode="markdown", tokenizer="heuristic"
                 )
                 return len(chunks), len(md_bytes)
-            if engine_id == "fastchunk:text:heuristic:md":
-                chunks = fastchunk.chunk_text(
+            if engine_id == "rustchunk:text:heuristic:md":
+                chunks = rustchunk.chunk_text(
                     md_text, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, mode="markdown", tokenizer="heuristic"
                 )
                 return verify_chunks_utf8(chunks), len(md_bytes)
-            if engine_id == "fastchunk:text:cl100k:md":
-                chunks = fastchunk.chunk_text(
+            if engine_id == "rustchunk:text:cl100k:md":
+                chunks = rustchunk.chunk_text(
                     md_text, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, mode="markdown", tokenizer="cl100k"
                 )
                 return verify_chunks_utf8(chunks), len(md_bytes)
-            if engine_id == "fastchunk:text_mode:heuristic:code":
+            if engine_id == "rustchunk:text_mode:heuristic:code":
                 # Apples-to-apples non-AST baseline (matches chonkie 2.0.0 / langchain).
-                results = fastchunk.chunk_files(
+                results = rustchunk.chunk_files(
                     code_paths, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, tokenizer="heuristic"
                 ) if False else None
                 del results
@@ -195,35 +195,35 @@ def run_worker(engine_id: str, corpus_dir: Path) -> None:
                 total_chunks = 0
                 total_bytes = 0
                 for _, raw in code_bytes_cache:
-                    res = fastchunk.chunk_offsets(
+                    res = rustchunk.chunk_offsets(
                         raw, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, mode="text", tokenizer="heuristic"
                     )
                     total_chunks += len(res)
                     total_bytes += len(raw)
                 return total_chunks, total_bytes
-            if engine_id == "fastchunk:ast:heuristic:code":
-                results = fastchunk.chunk_files(
+            if engine_id == "rustchunk:ast:heuristic:code":
+                results = rustchunk.chunk_files(
                     code_paths, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, tokenizer="heuristic"
                 )
                 return sum(len(r.chunks) for r in results), sum(r.bytes for r in results)
-            if engine_id == "fastchunk:ast:cl100k:code":
-                results = fastchunk.chunk_files(
+            if engine_id == "rustchunk:ast:cl100k:code":
+                results = rustchunk.chunk_files(
                     code_paths, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, tokenizer="cl100k"
                 )
                 return sum(len(r.chunks) for r in results), sum(r.bytes for r in results)
-            if engine_id == "fastchunk:files:heuristic:small":
-                results = fastchunk.chunk_files(
+            if engine_id == "rustchunk:files:heuristic:small":
+                results = rustchunk.chunk_files(
                     small_paths, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, tokenizer="heuristic"
                 )
                 return sum(len(r.chunks) for r in results), sum(r.bytes for r in results)
-            if engine_id == "fastchunk:files:cl100k:small":
-                results = fastchunk.chunk_files(
+            if engine_id == "rustchunk:files:cl100k:small":
+                results = rustchunk.chunk_files(
                     small_paths, max_tokens=MAX_TOKENS, overlap=OVERLAP_TOKENS, tokenizer="cl100k"
                 )
                 return sum(len(r.chunks) for r in results), sum(r.bytes for r in results)
             raise ValueError(f"unknown engine_id: {engine_id}")
 
-        code_bytes_cache = [(Path(p).suffix, Path(p).read_bytes()) for p in code_paths] if engine_id == "fastchunk:text_mode:heuristic:code" else []
+        code_bytes_cache = [(Path(p).suffix, Path(p).read_bytes()) for p in code_paths] if engine_id == "rustchunk:text_mode:heuristic:code" else []
 
     elif engine_id.startswith("chonkie:"):
         from chonkie import CodeChunker, RecursiveChunker
@@ -416,7 +416,7 @@ def run_isolated_worker(engine_id: str, corpus_dir: Path, time_bin: str | None) 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="E2E competitor benchmark for fastchunk")
+    parser = argparse.ArgumentParser(description="E2E competitor benchmark for rustchunk")
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--corpus-dir", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -426,7 +426,7 @@ def main() -> None:
         return
 
     avail = {
-        "fastchunk": module_available("fastchunk"),
+        "rustchunk": module_available("rustchunk"),
         "chonkie": module_available("chonkie"),
         "langchain-text-splitters": module_available("langchain_text_splitters"),
         "llama-index-core": module_available("llama_index.core"),
@@ -438,7 +438,7 @@ def main() -> None:
     print(f"- **CPU**: {platform.processor() or platform.machine()} ({os.cpu_count()} logical cores)")
     print(f"- **Python**: {platform.python_version()}")
     print(f"- **RSS Probe**: `{time_bin} -f %M`" if time_bin else "- **RSS Probe**: `resource.getrusage(RUSAGE_SELF)`")
-    for name in ["fastchunk", "numpy", "tiktoken", "chonkie", "langchain-text-splitters", "llama-index-core"]:
+    for name in ["rustchunk", "numpy", "tiktoken", "chonkie", "langchain-text-splitters", "llama-index-core"]:
         print(f"- **{name}**: {pkg_version(name)}")
 
     missing = [k for k, ok in avail.items() if not ok]
@@ -447,7 +447,7 @@ def main() -> None:
         for k in missing:
             print(f"- `{k}`: `{INSTALL_HINTS[k]}`")
 
-    with tempfile.TemporaryDirectory(prefix="fastchunk_e2e_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rustchunk_e2e_") as tmp:
         corpus_dir = Path(tmp)
         print("\nGenerating deterministic corpora...")
         (corpus_dir / "multilingual.md").write_text(build_multilingual_markdown(), encoding="utf-8")
@@ -462,11 +462,11 @@ def main() -> None:
             (
                 "Corpus A — Multilingual Markdown (~20 MiB, in-memory)",
                 [
-                    ("fastchunk", "fastchunk:offsets:heuristic:md"),
-                    ("fastchunk", "fastchunk:bytes:heuristic:md"),
-                    ("fastchunk", "fastchunk:text:heuristic:md"),
-                    ("fastchunk", "fastchunk:offsets:cl100k:md"),
-                    ("fastchunk", "fastchunk:text:cl100k:md"),
+                    ("rustchunk", "rustchunk:offsets:heuristic:md"),
+                    ("rustchunk", "rustchunk:bytes:heuristic:md"),
+                    ("rustchunk", "rustchunk:text:heuristic:md"),
+                    ("rustchunk", "rustchunk:offsets:cl100k:md"),
+                    ("rustchunk", "rustchunk:text:cl100k:md"),
                     ("chonkie", "chonkie:recursive:char:md"),
                     ("chonkie", "chonkie:recursive:cl100k:md"),
                     ("langchain-text-splitters", "langchain:md:char:md"),
@@ -477,9 +477,9 @@ def main() -> None:
             (
                 "Corpus B — Multi-Language Code (40 × ~250 KiB ≈ 10 MiB, in-memory)",
                 [
-                    ("fastchunk", "fastchunk:text_mode:heuristic:code"),
-                    ("fastchunk", "fastchunk:ast:heuristic:code"),
-                    ("fastchunk", "fastchunk:ast:cl100k:code"),
+                    ("rustchunk", "rustchunk:text_mode:heuristic:code"),
+                    ("rustchunk", "rustchunk:ast:heuristic:code"),
+                    ("rustchunk", "rustchunk:ast:cl100k:code"),
                     ("chonkie", "chonkie:code:char:code"),
                     ("langchain-text-splitters", "langchain:lang:char:code"),
                     ("llama-index-core", "llama_index:code:code"),
@@ -488,8 +488,8 @@ def main() -> None:
             (
                 "Corpus C — Many Small Files (5,000 × ~4 KiB ≈ 20 MiB, disk I/O)",
                 [
-                    ("fastchunk", "fastchunk:files:heuristic:small"),
-                    ("fastchunk", "fastchunk:files:cl100k:small"),
+                    ("rustchunk", "rustchunk:files:heuristic:small"),
+                    ("rustchunk", "rustchunk:files:cl100k:small"),
                     ("langchain-text-splitters", "langchain:files:char:small"),
                 ],
             ),

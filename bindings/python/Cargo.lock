@@ -120,46 +120,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastchunk-ast"
-version = "0.1.0"
-dependencies = [
- "fastchunk-core",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "fastchunk-core"
-version = "0.1.0"
-dependencies = [
- "memchr",
- "memmap2",
- "rayon",
- "thiserror",
-]
-
-[[package]]
-name = "fastchunk-py"
-version = "0.1.0"
-dependencies = [
- "fastchunk-ast",
- "fastchunk-core",
- "fastchunk-token",
- "pyo3",
-]
-
-[[package]]
-name = "fastchunk-token"
-version = "0.1.0"
-dependencies = [
- "fastchunk-core",
- "tiktoken-rs",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -404,6 +364,46 @@ name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
+
+[[package]]
+name = "rustchunk-ast"
+version = "0.1.0"
+dependencies = [
+ "rustchunk-core",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "rustchunk-core"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "memmap2",
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
+name = "rustchunk-py"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "rustchunk-ast",
+ "rustchunk-core",
+ "rustchunk-token",
+]
+
+[[package]]
+name = "rustchunk-token"
+version = "0.1.0"
+dependencies = [
+ "rustchunk-core",
+ "tiktoken-rs",
+]
 
 [[package]]
 name = "rustversion"

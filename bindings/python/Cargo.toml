@@ -1,23 +1,23 @@
 [package]
-name = "fastchunk-py"
+name = "rustchunk-py"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/AlirezaAbd-dev/fastchunk"
-homepage = "https://github.com/AlirezaAbd-dev/fastchunk"
-description = "Zero-copy Python Buffer Protocol bindings for fastchunk"
+repository = "https://github.com/AlirezaAbd-dev/rustchunk"
+homepage = "https://github.com/AlirezaAbd-dev/rustchunk"
+description = "Zero-copy Python Buffer Protocol bindings for rustchunk"
 
 [lib]
-name = "fastchunk"
+name = "rustchunk"
 crate-type = ["cdylib"]
 
 [features]
 default = ["bpe"]
-bpe = ["fastchunk-token/bpe"]
+bpe = ["rustchunk-token/bpe"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
-fastchunk-core = { version = "0.1.0", path = "../../crates/fastchunk-core" }
-fastchunk-token = { version = "0.1.0", path = "../../crates/fastchunk-token" }
-fastchunk-ast = { version = "0.1.0", path = "../../crates/fastchunk-ast" }
+rustchunk-core = { version = "0.1.0", path = "../../crates/rustchunk-core" }
+rustchunk-token = { version = "0.1.0", path = "../../crates/rustchunk-token" }
+rustchunk-ast = { version = "0.1.0", path = "../../crates/rustchunk-ast" }

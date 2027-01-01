@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, PreparedSizer, Splitter, TokenSizer};
+use rustchunk_core::text::TextSplitter;
+use rustchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, PreparedSizer, Splitter, TokenSizer};
 use tree_sitter::{Language, Parser, TreeCursor};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

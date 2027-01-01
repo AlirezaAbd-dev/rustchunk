@@ -1,5 +1,5 @@
 [package]
-name = "fastchunk-token"
+name = "rustchunk-token"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +15,7 @@ default = []
 bpe = ["dep:tiktoken-rs"]
 
 [dependencies]
-fastchunk-core = { version = "0.1.0", path = "../fastchunk-core" }
+rustchunk-core = { version = "0.1.0", path = "../rustchunk-core" }
 tiktoken-rs = { version = "0.6", optional = true }
 
 [dev-dependencies]

@@ -90,20 +90,20 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --package fastchunk-cli --target ${{ matrix.target }}
+      - run: cargo build --release --package rustchunk-cli --target ${{ matrix.target }}
       - name: Archive binary (Unix)
         if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/fastchunk dist/
-          tar -czf dist/fastchunk-${{ matrix.target }}.tar.gz -C dist fastchunk
-          rm dist/fastchunk
+          cp target/${{ matrix.target }}/release/rustchunk dist/
+          tar -czf dist/rustchunk-${{ matrix.target }}.tar.gz -C dist rustchunk
+          rm dist/rustchunk
       - name: Archive binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path target/${{ matrix.target }}/release/fastchunk.exe -DestinationPath dist/fastchunk-${{ matrix.target }}.zip
+          Compress-Archive -Path target/${{ matrix.target }}/release/rustchunk.exe -DestinationPath dist/rustchunk-${{ matrix.target }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.target }}

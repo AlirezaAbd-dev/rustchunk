@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import fastchunk
+import rustchunk
 
 try:
     import numpy as np
@@ -25,7 +25,7 @@ except ImportError:
 
 MD_SAMPLE = (
     "# Heading One\n\n"
-    "FastChunk uses SIMD newline scanning and zero-copy offsets.\n\n"
+    "RustChunk uses SIMD newline scanning and zero-copy offsets.\n\n"
     "```rust\n"
     "fn main() {\n"
     "    println!(\"hello\");\n"
@@ -64,7 +64,7 @@ GO_SAMPLE = (
 
 def test_buffer_protocol_metadata_and_readonly() -> None:
     data = MD_SAMPLE.encode("utf-8")
-    res = fastchunk.chunk_offsets(data, max_tokens=24, overlap=0, min_tokens=4, mode="markdown")
+    res = rustchunk.chunk_offsets(data, max_tokens=24, overlap=0, min_tokens=4, mode="markdown")
     assert len(res) > 1
 
     mv_starts = memoryview(res.starts)
@@ -95,7 +95,7 @@ def test_buffer_protocol_metadata_and_readonly() -> None:
 
 def test_buffer_lifetime_survives_parent_deletion() -> None:
     data = (MD_SAMPLE * 20).encode("utf-8")
-    res = fastchunk.chunk_offsets(data, max_tokens=32, overlap=4, min_tokens=4, mode="markdown")
+    res = rustchunk.chunk_offsets(data, max_tokens=32, overlap=4, min_tokens=4, mode="markdown")
     expected_len = len(res)
     expected_first = memoryview(res.starts)[0]
     expected_last = memoryview(res.ends)[-1]
@@ -113,7 +113,7 @@ def test_buffer_lifetime_survives_parent_deletion() -> None:
 @pytest.mark.skipif(not HAS_NUMPY, reason="numpy not installed")
 def test_numpy_zero_copy_view() -> None:
     data = (MD_SAMPLE * 10).encode("utf-8")
-    res = fastchunk.chunk_offsets(data, max_tokens=32, overlap=0, min_tokens=4, mode="markdown")
+    res = rustchunk.chunk_offsets(data, max_tokens=32, overlap=0, min_tokens=4, mode="markdown")
     starts_view = res.starts
     mv = memoryview(starts_view)
     arr = np.asarray(starts_view)
@@ -143,9 +143,9 @@ def test_numpy_zero_copy_view() -> None:
 )
 def test_offsets_match_chunk_text_exact(text: str, mode: str) -> None:
     data = text.encode("utf-8")
-    res = fastchunk.chunk_offsets(data, max_tokens=16, overlap=0, min_tokens=2, mode=mode)
-    texts = fastchunk.chunk_text(text, max_tokens=16, overlap=0, min_tokens=2, mode=mode)
-    byte_chunks = fastchunk.chunk_text_bytes(data, max_tokens=16, overlap=0, min_tokens=2, mode=mode)
+    res = rustchunk.chunk_offsets(data, max_tokens=16, overlap=0, min_tokens=2, mode=mode)
+    texts = rustchunk.chunk_text(text, max_tokens=16, overlap=0, min_tokens=2, mode=mode)
+    byte_chunks = rustchunk.chunk_text_bytes(data, max_tokens=16, overlap=0, min_tokens=2, mode=mode)
     extracted = res.extract_texts(data)
     extracted_bytes = res.extract_bytes(data)
 
@@ -161,7 +161,7 @@ def test_offsets_match_chunk_text_exact(text: str, mode: str) -> None:
 @pytest.mark.parametrize("tokenizer", ["heuristic", "cl100k", "o200k"])
 def test_all_tokenizers(tokenizer: str) -> None:
     data = (MD_SAMPLE * 3).encode("utf-8")
-    res = fastchunk.chunk_offsets(
+    res = rustchunk.chunk_offsets(
         data, max_tokens=32, overlap=4, min_tokens=4, mode="markdown", tokenizer=tokenizer
     )
     assert len(res) >= 1
@@ -174,7 +174,7 @@ def test_all_tokenizers(tokenizer: str) -> None:
         starts = memoryview(res.starts)
         ends = memoryview(res.ends)
         # Single atomic span check (max_tokens large enough for the whole snippet).
-        whole = fastchunk.chunk_offsets(
+        whole = rustchunk.chunk_offsets(
             b"Hello, world! Testing exact BPE parity.",
             max_tokens=512,
             overlap=0,
@@ -199,7 +199,7 @@ def test_chunk_files_small_and_large_match_chunk_offsets(tmp_path: Path) -> None
     large_file.write_text(large_text, encoding="utf-8")
     assert large_file.stat().st_size > 64 * 1024
 
-    results = fastchunk.chunk_files(
+    results = rustchunk.chunk_files(
         [str(small_file), str(large_file)],
         max_tokens=64,
         overlap=8,
@@ -211,7 +211,7 @@ def test_chunk_files_small_and_large_match_chunk_offsets(tmp_path: Path) -> None
     for file_res, content in zip(results, [small_text, large_text]):
         raw = content.encode("utf-8")
         assert file_res.bytes == len(raw)
-        single = fastchunk.chunk_offsets(
+        single = rustchunk.chunk_offsets(
             raw, max_tokens=64, overlap=8, min_tokens=8, mode="markdown", tokenizer="heuristic"
         )
         assert list(memoryview(file_res.chunks.starts)) == list(memoryview(single.starts))
@@ -222,16 +222,16 @@ def test_chunk_files_small_and_large_match_chunk_offsets(tmp_path: Path) -> None
 
 def test_error_handling() -> None:
     with pytest.raises(ValueError, match="unsupported mode"):
-        fastchunk.chunk_offsets(b"hello", mode="unknown")
+        rustchunk.chunk_offsets(b"hello", mode="unknown")
 
     with pytest.raises(ValueError, match="unsupported tokenizer"):
-        fastchunk.chunk_offsets(b"hello", tokenizer="bad_tok")
+        rustchunk.chunk_offsets(b"hello", tokenizer="bad_tok")
 
     with pytest.raises(ValueError, match="max_tokens"):
-        fastchunk.chunk_offsets(b"hello", max_tokens=0)
+        rustchunk.chunk_offsets(b"hello", max_tokens=0)
 
     with pytest.raises(ValueError, match="overlap"):
-        fastchunk.chunk_offsets(b"hello", max_tokens=16, overlap=16)
+        rustchunk.chunk_offsets(b"hello", max_tokens=16, overlap=16)
 
     with pytest.raises(OSError):
-        fastchunk.chunk_files(["/nonexistent/path/that/does/not/exist.md"])
+        rustchunk.chunk_files(["/nonexistent/path/that/does/not/exist.md"])

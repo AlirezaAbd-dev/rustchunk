@@ -1,7 +1,7 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
-use fastchunk_core::merge::merge_spans;
-use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, Splitter, TokenSizer};
+use rustchunk_core::merge::merge_spans;
+use rustchunk_core::text::TextSplitter;
+use rustchunk_core::{ChunkConfig, ChunkIndex, ChunkKind, Splitter, TokenSizer};
 
 struct FastBenchSizer;
 impl TokenSizer for FastBenchSizer {

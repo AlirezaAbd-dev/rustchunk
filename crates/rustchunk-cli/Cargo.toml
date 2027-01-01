@@ -1,0 +1,27 @@
+[package]
+name = "rustchunk-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Command-line interface for rustchunk supporting heuristic and exact BPE tokenization"
+
+[[bin]]
+name = "rustchunk"
+path = "src/main.rs"
+
+[features]
+default = ["bpe"]
+bpe = ["rustchunk-token/bpe"]
+
+[dependencies]
+rustchunk-core = { version = "0.1.0", path = "../rustchunk-core" }
+rustchunk-token = { version = "0.1.0", path = "../rustchunk-token" }
+rustchunk-ast = { version = "0.1.0", path = "../rustchunk-ast" }
+clap.workspace = true
+walkdir.workspace = true
+rayon.workspace = true

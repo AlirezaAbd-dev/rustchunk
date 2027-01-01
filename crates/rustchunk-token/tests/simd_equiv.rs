@@ -1,6 +1,6 @@
-use fastchunk_core::TokenSizer;
-use fastchunk_token::{count_tokens_scalar, count_tokens_swar, FastSimdEstimator};
 use proptest::prelude::*;
+use rustchunk_core::TokenSizer;
+use rustchunk_token::{count_tokens_scalar, count_tokens_swar, FastSimdEstimator};
 
 fn assert_all_backends_equal(slice: &[u8]) {
     let scalar = count_tokens_scalar(slice);
@@ -18,13 +18,13 @@ fn assert_all_backends_equal(slice: &[u8]) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: AVX2 availability was just verified at runtime.
-        let avx2 = unsafe { fastchunk_token::count_tokens_avx2(slice) };
+        let avx2 = unsafe { rustchunk_token::count_tokens_avx2(slice) };
         assert_eq!(scalar, avx2, "avx2 mismatch on len={}", slice.len());
     }
 
     #[cfg(target_arch = "aarch64")]
     {
-        let neon = fastchunk_token::count_tokens_neon(slice);
+        let neon = rustchunk_token::count_tokens_neon(slice);
         assert_eq!(scalar, neon, "neon mismatch on len={}", slice.len());
     }
 }

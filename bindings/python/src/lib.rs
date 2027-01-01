@@ -3,17 +3,17 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
-use fastchunk_ast::{AstLanguage, AstSplitter};
-use fastchunk_core::io::IoError;
-use fastchunk_core::merge::merge_spans;
-use fastchunk_core::parallel::{chunk_files_parallel, chunk_large_slice_parallel};
-use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
-use fastchunk_token::FastSimdEstimator;
 use pyo3::exceptions::{PyBufferError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString};
+use rustchunk_ast::{AstLanguage, AstSplitter};
+use rustchunk_core::io::IoError;
+use rustchunk_core::merge::merge_spans;
+use rustchunk_core::parallel::{chunk_files_parallel, chunk_large_slice_parallel};
+use rustchunk_core::text::TextSplitter;
+use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
+use rustchunk_token::FastSimdEstimator;
 
 #[derive(Copy, Clone, Debug)]
 enum ArrayKind {
@@ -322,28 +322,28 @@ fn build_sizer(tokenizer: &str) -> PyResult<Box<dyn TokenSizer>> {
         "cl100k" => {
             #[cfg(feature = "bpe")]
             {
-                fastchunk_token::bpe::ExactBpeSizer::cl100k()
+                rustchunk_token::bpe::ExactBpeSizer::cl100k()
                     .map(|s| Box::new(s) as Box<dyn TokenSizer>)
                     .map_err(PyValueError::new_err)
             }
             #[cfg(not(feature = "bpe"))]
             {
                 Err(PyValueError::new_err(
-                    "tokenizer 'cl100k' requires building fastchunk with the 'bpe' feature",
+                    "tokenizer 'cl100k' requires building rustchunk with the 'bpe' feature",
                 ))
             }
         }
         "o200k" => {
             #[cfg(feature = "bpe")]
             {
-                fastchunk_token::bpe::ExactBpeSizer::o200k()
+                rustchunk_token::bpe::ExactBpeSizer::o200k()
                     .map(|s| Box::new(s) as Box<dyn TokenSizer>)
                     .map_err(PyValueError::new_err)
             }
             #[cfg(not(feature = "bpe"))]
             {
                 Err(PyValueError::new_err(
-                    "tokenizer 'o200k' requires building fastchunk with the 'bpe' feature",
+                    "tokenizer 'o200k' requires building rustchunk with the 'bpe' feature",
                 ))
             }
         }
@@ -366,7 +366,7 @@ fn run_chunk(
     mode: &str,
     sizer: &dyn TokenSizer,
 ) -> PyResult<ChunkIndex> {
-    fastchunk_core::validate_input_len(bytes.len()).map_err(map_chunk_error)?;
+    rustchunk_core::validate_input_len(bytes.len()).map_err(map_chunk_error)?;
     let mut raw = ChunkIndex::new();
     let mut merged = ChunkIndex::new();
 
@@ -510,7 +510,7 @@ fn chunk_files(
 }
 
 #[pymodule]
-fn fastchunk(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn rustchunk(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BufferView>()?;
     m.add_class::<ChunkResult>()?;
     m.add_class::<FileChunkResult>()?;

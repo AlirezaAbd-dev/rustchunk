@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/fastchunk-core",
-    "crates/fastchunk-ast",
-    "crates/fastchunk-token",
-    "crates/fastchunk-cli",
+    "crates/rustchunk-core",
+    "crates/rustchunk-ast",
+    "crates/rustchunk-token",
+    "crates/rustchunk-cli",
 ]
 exclude = ["bindings/python"]
 
@@ -13,8 +13,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/AlirezaAbd-dev/fastchunk"
-homepage = "https://github.com/AlirezaAbd-dev/fastchunk"
+repository = "https://github.com/AlirezaAbd-dev/rustchunk"
+homepage = "https://github.com/AlirezaAbd-dev/rustchunk"
 keywords = ["rag", "chunking", "llm", "simd", "tree-sitter"]
 categories = ["text-processing", "algorithms", "parsing"]
 

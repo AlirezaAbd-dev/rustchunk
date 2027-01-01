@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
-use fastchunk_ast::{AstLanguage, AstSplitter};
-use fastchunk_core::parallel::chunk_files_parallel;
-use fastchunk_core::text::TextSplitter;
-use fastchunk_core::{ChunkConfig, Splitter, TokenSizer};
-use fastchunk_token::FastSimdEstimator;
+use rustchunk_ast::{AstLanguage, AstSplitter};
+use rustchunk_core::parallel::chunk_files_parallel;
+use rustchunk_core::text::TextSplitter;
+use rustchunk_core::{ChunkConfig, Splitter, TokenSizer};
+use rustchunk_token::FastSimdEstimator;
 use walkdir::WalkDir;
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -33,7 +33,7 @@ enum Tokenizer {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "fastchunk", about = "Zero-copy AST + SIMD text chunker")]
+#[command(name = "rustchunk", about = "Zero-copy AST + SIMD text chunker")]
 struct Args {
     /// Files or directories to process.
     #[arg(required = true)]
@@ -70,7 +70,7 @@ fn build_sizer(tokenizer: Tokenizer) -> io::Result<Box<dyn TokenSizer>> {
         Tokenizer::Cl100k => {
             #[cfg(feature = "bpe")]
             {
-                fastchunk_token::bpe::ExactBpeSizer::cl100k()
+                rustchunk_token::bpe::ExactBpeSizer::cl100k()
                     .map(|s| Box::new(s) as Box<dyn TokenSizer>)
                     .map_err(|e| io::Error::other(format!("failed to load cl100k: {e}")))
             }
@@ -78,14 +78,14 @@ fn build_sizer(tokenizer: Tokenizer) -> io::Result<Box<dyn TokenSizer>> {
             {
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "cl100k tokenizer requires compiling fastchunk-cli with --features bpe",
+                    "cl100k tokenizer requires compiling rustchunk-cli with --features bpe",
                 ))
             }
         }
         Tokenizer::O200k => {
             #[cfg(feature = "bpe")]
             {
-                fastchunk_token::bpe::ExactBpeSizer::o200k()
+                rustchunk_token::bpe::ExactBpeSizer::o200k()
                     .map(|s| Box::new(s) as Box<dyn TokenSizer>)
                     .map_err(|e| io::Error::other(format!("failed to load o200k: {e}")))
             }
@@ -93,7 +93,7 @@ fn build_sizer(tokenizer: Tokenizer) -> io::Result<Box<dyn TokenSizer>> {
             {
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "o200k tokenizer requires compiling fastchunk-cli with --features bpe",
+                    "o200k tokenizer requires compiling rustchunk-cli with --features bpe",
                 ))
             }
         }

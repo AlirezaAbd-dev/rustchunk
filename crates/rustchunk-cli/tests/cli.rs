@@ -3,9 +3,9 @@ use std::process::Command;
 
 #[test]
 fn cli_runs_all_tokenizers_and_formats() {
-    let exe = env!("CARGO_BIN_EXE_fastchunk");
+    let exe = env!("CARGO_BIN_EXE_rustchunk");
     let unique = format!(
-        "fastchunk_cli_test_{}_{}.md",
+        "rustchunk_cli_test_{}_{}.md",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -30,7 +30,7 @@ fn cli_runs_all_tokenizers_and_formats() {
                 .arg(&tmp_path)
                 .args(["--tokenizer", tok, "--format", fmt])
                 .output()
-                .expect("run fastchunk cli");
+                .expect("run rustchunk cli");
             assert!(
                 output.status.success(),
                 "cli failed for tokenizer={tok} format={fmt}: {}",

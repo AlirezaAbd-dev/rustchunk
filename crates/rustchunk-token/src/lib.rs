@@ -1,4 +1,4 @@
-use fastchunk_core::TokenSizer;
+use rustchunk_core::TokenSizer;
 
 /// Ultra-fast zero-allocation token estimator operating directly on raw UTF-8 bytes.
 ///
@@ -312,7 +312,7 @@ pub mod bpe {
     use std::borrow::Cow;
     use std::sync::OnceLock;
 
-    use fastchunk_core::TokenSizer;
+    use rustchunk_core::TokenSizer;
     use tiktoken_rs::{cl100k_base, o200k_base, CoreBPE};
 
     static CL100K: OnceLock<Result<CoreBPE, String>> = OnceLock::new();
@@ -415,18 +415,18 @@ mod tests {
 
         // Exact cached parity check.
         assert_eq!(
-            cl_a.count_tokens(b"fastchunk BPE caching"),
-            cl_b.count_tokens(b"fastchunk BPE caching")
+            cl_a.count_tokens(b"rustchunk BPE caching"),
+            cl_b.count_tokens(b"rustchunk BPE caching")
         );
         assert_eq!(
-            o2_a.count_tokens(b"fastchunk BPE caching"),
-            o2_b.count_tokens(b"fastchunk BPE caching")
+            o2_a.count_tokens(b"rustchunk BPE caching"),
+            o2_b.count_tokens(b"rustchunk BPE caching")
         );
 
         // Single-pass PreparedSizer prefix-offset parity.
         let sample = "pub fn greet() -> &'static str { \"سلام دنیا hello\" }\n";
         let bytes = sample.as_bytes();
-        let prep_cl = fastchunk_core::PreparedSizer::new(&cl_a, bytes);
+        let prep_cl = rustchunk_core::PreparedSizer::new(&cl_a, bytes);
         assert_eq!(
             prep_cl.count_range(bytes, 0, bytes.len()),
             cl_a.count_tokens(bytes)
@@ -434,7 +434,7 @@ mod tests {
         assert!(prep_cl.count_range(bytes, 0, 15) > 0);
         assert_eq!(prep_cl.count_range(bytes, 10, 10), 0);
 
-        let prep_o2 = fastchunk_core::PreparedSizer::new(&o2_a, bytes);
+        let prep_o2 = rustchunk_core::PreparedSizer::new(&o2_a, bytes);
         assert_eq!(
             prep_o2.count_range(bytes, 0, bytes.len()),
             o2_a.count_tokens(bytes)

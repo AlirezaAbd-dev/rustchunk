@@ -1,5 +1,5 @@
 [package]
-name = "fastchunk-ast"
+name = "rustchunk-ast"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ lang-rust = ["dep:tree-sitter-rust"]
 lang-go = ["dep:tree-sitter-go"]
 
 [dependencies]
-fastchunk-core = { version = "0.1.0", path = "../fastchunk-core" }
+rustchunk-core = { version = "0.1.0", path = "../rustchunk-core" }
 tree-sitter = "0.24"
 tree-sitter-python = { version = "0.23", optional = true }
 tree-sitter-typescript = { version = "0.23", optional = true }
