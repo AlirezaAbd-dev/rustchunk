@@ -2,7 +2,11 @@
 name = "fastchunk-py"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.80"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/AlirezaAbd-dev/fastchunk"
+homepage = "https://github.com/AlirezaAbd-dev/fastchunk"
+description = "Zero-copy Python Buffer Protocol bindings for fastchunk"
 
 [lib]
 name = "fastchunk"
@@ -14,6 +18,6 @@ bpe = ["fastchunk-token/bpe"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
-fastchunk-core = { path = "../../crates/fastchunk-core" }
-fastchunk-token = { path = "../../crates/fastchunk-token" }
-fastchunk-ast = { path = "../../crates/fastchunk-ast" }
+fastchunk-core = { version = "0.1.0", path = "../../crates/fastchunk-core" }
+fastchunk-token = { version = "0.1.0", path = "../../crates/fastchunk-token" }
+fastchunk-ast = { version = "0.1.0", path = "../../crates/fastchunk-ast" }

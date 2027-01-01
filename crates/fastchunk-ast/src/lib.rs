@@ -205,7 +205,9 @@ mod tests {
         splitter.split_into(code, &ByteDiv4, &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!(ChunkKind::from(out.kinds[0]), ChunkKind::AstSymbol);
-        assert!(std::str::from_utf8(out.slice(0, code)).unwrap().starts_with("fn alpha"));
+        assert!(std::str::from_utf8(out.slice(0, code))
+            .unwrap()
+            .starts_with("fn alpha"));
     }
 
     #[cfg(feature = "lang-python")]
@@ -248,8 +250,8 @@ mod tests {
     #[test]
     fn ast_fallback_when_exceeding_max_ast_bytes() {
         let code = b"fn alpha() -> i32 { 1 }\n\nfn beta(x: i32) -> i32 { x + 2 }\n";
-        let splitter = AstSplitter::new(AstLanguage::Rust, ChunkConfig::default())
-            .with_max_ast_bytes(16);
+        let splitter =
+            AstSplitter::new(AstLanguage::Rust, ChunkConfig::default()).with_max_ast_bytes(16);
         let mut out = ChunkIndex::new();
         splitter.split_into(code, &ByteDiv4, &mut out);
         assert_eq!(out.len(), 2);

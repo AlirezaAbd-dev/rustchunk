@@ -11,7 +11,9 @@ pub fn merge_spans(src: &ChunkIndex, config: &ChunkConfig, out: &mut ChunkIndex)
     }
 
     let max_tok = config.max_tokens.max(1) as u32;
-    let overlap_tok = config.overlap_tokens.min(config.max_tokens.saturating_sub(1)) as u32;
+    let overlap_tok = config
+        .overlap_tokens
+        .min(config.max_tokens.saturating_sub(1)) as u32;
     let min_tok = config.min_chunk_tokens as u32;
 
     let lens = &src.token_lens;

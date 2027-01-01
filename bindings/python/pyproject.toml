@@ -5,9 +5,33 @@ build-backend = "maturin"
 [project]
 name = "fastchunk"
 version = "0.1.0"
-description = "Zero-copy AST + SIMD text chunker powered by Rust"
+description = "Structure-aware, token-budgeted text, Markdown, and AST code chunker powered by Rust"
+readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT OR Apache-2.0" }
+keywords = ["rag", "chunking", "llm", "simd", "tree-sitter", "rust"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing",
+]
+
+[project.urls]
+Repository = "https://github.com/AlirezaAbd-dev/fastchunk"
+Issues = "https://github.com/AlirezaAbd-dev/fastchunk/issues"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
+include = [
+    { path = "fastchunk.pyi", format = "wheel" },
+    { path = "py.typed", format = "wheel" },
+]

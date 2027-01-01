@@ -6,12 +6,17 @@ members = [
     "crates/fastchunk-token",
     "crates/fastchunk-cli",
 ]
-exclude = ["bindings/python", "bindings/node"]
+exclude = ["bindings/python"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.80"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/AlirezaAbd-dev/fastchunk"
+homepage = "https://github.com/AlirezaAbd-dev/fastchunk"
+keywords = ["rag", "chunking", "llm", "simd", "tree-sitter"]
+categories = ["text-processing", "algorithms", "parsing"]
 
 [workspace.dependencies]
 memchr = "2"

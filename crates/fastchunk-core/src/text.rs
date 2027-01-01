@@ -95,8 +95,8 @@ impl TextSplitter {
             }
 
             // Proportional byte estimate for initial split target.
-            let est_bytes = ((remaining.len() as u64) * (max_tok as u64) / (rem_tokens as u64))
-                .max(1) as usize;
+            let est_bytes =
+                ((remaining.len() as u64) * (max_tok as u64) / (rem_tokens as u64)).max(1) as usize;
             let mut cut = (pos + est_bytes).min(end);
 
             // Shrink if estimate is still over budget.
@@ -256,7 +256,8 @@ mod tests {
 
     #[test]
     fn markdown_headings_code_and_paragraphs() {
-        let doc = b"# Title\n\nFirst paragraph.\n\n```rust\nfn main() {}\n```\n\nSecond paragraph.\n";
+        let doc =
+            b"# Title\n\nFirst paragraph.\n\n```rust\nfn main() {}\n```\n\nSecond paragraph.\n";
         let splitter = TextSplitter::new(true, ChunkConfig::default());
         let mut out = ChunkIndex::new();
         splitter.split_into(doc, &ByteDiv4, &mut out);

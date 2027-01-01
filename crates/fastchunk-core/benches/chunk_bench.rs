@@ -74,5 +74,10 @@ fn bench_soa_merge(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_english_markdown, bench_multilingual_persian, bench_soa_merge);
+criterion_group!(
+    benches,
+    bench_english_markdown,
+    bench_multilingual_persian,
+    bench_soa_merge
+);
 criterion_main!(benches);

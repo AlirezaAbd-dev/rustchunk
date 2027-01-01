@@ -2,14 +2,20 @@
 name = "fastchunk-token"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Runtime-dispatched AVX2/NEON/SWAR token estimator and optional cached tiktoken BPE sizer"
 
 [features]
 default = []
 bpe = ["dep:tiktoken-rs"]
 
 [dependencies]
-fastchunk-core = { path = "../fastchunk-core" }
+fastchunk-core = { version = "0.1.0", path = "../fastchunk-core" }
 tiktoken-rs = { version = "0.6", optional = true }
 
 [dev-dependencies]

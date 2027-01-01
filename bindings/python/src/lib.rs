@@ -233,11 +233,7 @@ impl ChunkResult {
 
     /// Materializes chunk substrings directly from the original UTF-8 byte buffer
     /// into a Python list without intermediate Rust `String` allocations.
-    fn extract_texts<'py>(
-        &self,
-        py: Python<'py>,
-        data: &[u8],
-    ) -> PyResult<Bound<'py, PyList>> {
+    fn extract_texts<'py>(&self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyList>> {
         let len = data.len();
         let n = self.index.len();
         for i in 0..n {
@@ -269,11 +265,7 @@ impl ChunkResult {
     }
 
     /// Materializes chunk byte slices directly into a Python `list[bytes]` without UTF-8 decoding.
-    fn extract_bytes<'py>(
-        &self,
-        py: Python<'py>,
-        data: &[u8],
-    ) -> PyResult<Bound<'py, PyList>> {
+    fn extract_bytes<'py>(&self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyList>> {
         let len = data.len();
         for i in 0..self.index.len() {
             let s = self.index.starts[i] as usize;

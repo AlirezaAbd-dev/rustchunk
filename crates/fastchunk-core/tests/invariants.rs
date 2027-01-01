@@ -97,10 +97,16 @@ fn arb_adversarial_markdown() -> impl Strategy<Value = String> {
         Just("```rust\nfn main() {}\n```\n".to_string()),
         Just("~~~python\r\n# not a heading\r\n\r\nx = 1\r\n~~~\r\n".to_string()),
         Just("```outer\n~~~inner\nnested = true\n~~~\n# still in fence\n```\n".to_string()),
-        Just("~~~outer\r\n```inner\r\nnested = true\r\n```\r\n# still in fence\r\n~~~\r\n".to_string()),
+        Just(
+            "~~~outer\r\n```inner\r\nnested = true\r\n```\r\n# still in fence\r\n~~~\r\n"
+                .to_string()
+        ),
         Just("```unclosed\nline inside unclosed fence\n# fake heading\n\n".to_string()),
         Just("~~~unclosed\r\nline inside unclosed tilde fence\r\n\r\n".to_string()),
-        Just("line one of long paragraph\nline two continues paragraph\nline three ends it\n".to_string()),
+        Just(
+            "line one of long paragraph\nline two continues paragraph\nline three ends it\n"
+                .to_string()
+        ),
         Just("سطر اول پاراگراف فارسی 🚀\r\nسطر دوم ادامه دارد\r\n".to_string()),
         Just("\n".to_string()),
         Just("\r\n".to_string()),

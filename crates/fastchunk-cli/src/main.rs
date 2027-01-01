@@ -199,10 +199,7 @@ fn main() -> io::Result<()> {
                                 writeln!(
                                     out,
                                     ",\"start\":{},\"end\":{},\"tokens\":{},\"kind\":{}}}",
-                                    idx.starts[i],
-                                    idx.ends[i],
-                                    idx.token_lens[i],
-                                    idx.kinds[i]
+                                    idx.starts[i], idx.ends[i], idx.token_lens[i], idx.kinds[i]
                                 )?;
                             }
                         }

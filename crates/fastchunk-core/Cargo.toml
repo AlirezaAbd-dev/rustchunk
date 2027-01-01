@@ -2,7 +2,13 @@
 name = "fastchunk-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Zero-copy SoA text and Markdown chunking core with SIMD memchr scanning and hybrid I/O"
 
 [dependencies]
 memchr.workspace = true

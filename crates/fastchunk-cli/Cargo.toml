@@ -2,7 +2,13 @@
 name = "fastchunk-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Command-line interface for fastchunk supporting heuristic and exact BPE tokenization"
 
 [[bin]]
 name = "fastchunk"
@@ -13,9 +19,9 @@ default = ["bpe"]
 bpe = ["fastchunk-token/bpe"]
 
 [dependencies]
-fastchunk-core = { path = "../fastchunk-core" }
-fastchunk-token = { path = "../fastchunk-token" }
-fastchunk-ast = { path = "../fastchunk-ast" }
+fastchunk-core = { version = "0.1.0", path = "../fastchunk-core" }
+fastchunk-token = { version = "0.1.0", path = "../fastchunk-token" }
+fastchunk-ast = { version = "0.1.0", path = "../fastchunk-ast" }
 clap.workspace = true
 walkdir.workspace = true
 rayon.workspace = true
