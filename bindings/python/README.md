@@ -1,6 +1,6 @@
 # rustchunk
 
-Structure-aware, token-budgeted text, Markdown, and AST code chunker written in Rust with zero-copy Python Buffer Protocol bindings (`abi3-py311`), runtime-dispatched AVX2/NEON/SWAR token estimation, and optional cached `cl100k_base` / `o200k_base` BPE sizing.
+Structure-aware, token-budgeted text, Markdown, HTML, JSON/OpenAPI, and 11-language AST code chunker written in Rust with zero-copy Python Buffer Protocol bindings (`abi3-py311`), runtime-dispatched AVX2/NEON/SWAR token estimation, optional cached `cl100k_base` / `o200k_base` BPE sizing, and universal HuggingFace `tokenizer.json` support.
 
 ## Install
 
@@ -13,11 +13,11 @@ Prebuilt wheels are available for **Linux** (`manylinux_2_28` x86_64/aarch64, `m
 
 ## Highlights
 
-- **1,747 MiB/s** zero-copy multilingual Markdown chunking (20 MiB, 50.0 MiB Peak RSS — 2.7× faster than `chonkie`, 11.2× faster than `langchain`).
-- **2,029 MiB/s** batch-parallel file ingestion across 5,000 small files (25.3 MiB Peak RSS — 37.2× faster than `langchain`).
-- **AST-aware code chunking** via `tree-sitter` for 11 languages: Python, TypeScript, TSX, Rust, Go, JavaScript/JSX, Java, C, C++, C#, and Ruby (all other languages and UTF-8 scripts work cleanly via SIMD `TextSplitter`).
-- **Multilingual sentence-boundary splitting** for oversized prose paragraphs (Latin `.`/`!`/`?`, Persian/Arabic `؟`/`۔`, CJK `。`/`！`/`？`) with strict UTF-8 and decimal/URL preservation.
-- **Exact BPE sizing** via cached `cl100k_base` and `o200k_base` tokenizers with $O(\log T)$ prefix-offset queries.
+- **1,385 MiB/s** zero-copy multilingual Markdown chunking (20 MiB, 48.6 MiB Peak RSS).
+- **1,139 MiB/s** batch-parallel file ingestion across 5,000 small files (24.7 MiB Peak RSS).
+- **Structure-aware modes:** Markdown (with header-preserving GFM tables), HTML (`<script>`/`<style>`/comments skipped), JSON/OpenAPI (JSONPath breadcrumbs), multilingual prose sentences, and 11-language `tree-sitter` AST parsing.
+- **Opt-in structural metadata & `xxh3` diffing:** `include_metadata=True` exposes zero-copy `line_starts`, `line_ends`, `hashes` (`uint64`), `symbols`, `parent_symbols`, `heading_paths`, and `table_headers`, plus `rustchunk.diff_chunks`.
+- **Universal tokenization:** AVX2/NEON/SWAR heuristic, cached `cl100k`/`o200k`, and HuggingFace `tokenizer.json` (`tokenizer_path` / `tokenizer_json`, automatically stripping truncation/padding).
 
 ## Quickstart
 

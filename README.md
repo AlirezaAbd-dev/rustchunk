@@ -24,11 +24,12 @@ When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes
 
 | Guide | Contents |
 | :--- | :--- |
-| [**Python Guide**](docs/python.md) | `pip install rustchunk`, API comparison, full parameter & class reference, `ChunkKind` codes, RAG recipe, error handling |
-| [**CLI Guide**](docs/cli.md) | `cargo install rustchunk-cli`, prebuilt binaries, flags, `stats` / `offsets` / `jsonl` schemas, `jq` pipelines |
-| [**Rust Crates Guide**](docs/rust.md) | Crate layout, feature flags, `chunk_bytes`, `chunk_files_parallel`, `ExactBpeSizer`, custom `TokenSizer` |
-| [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, hybrid I/O, `memmem` sharding, SIMD/SWAR math, sentence-boundary splitting, `PreparedSizer`, PEP 3118 lifetime model |
-| [**Changelog**](CHANGELOG.md) | Release notes for `0.3.0`, `0.2.1`, `0.2.0`, `0.1.1`, and `0.1.0` |
+| [**Python Guide**](docs/python.md) | `pip install rustchunk`, API comparison, metadata, `diff_chunks`, HTML/JSON/tables, HF tokenizers |
+| [**Node.js / TypeScript Guide**](docs/node.md) | `npm install rustchunk`, CJS/ESM + `index.d.ts`, `chunkFilesText`, `diffChunks`, Next.js config |
+| [**CLI Guide**](docs/cli.md) | `cargo install rustchunk-cli`, prebuilt binaries, flags, `--metadata`, `--tokenizer-file`, `jsonl` schemas |
+| [**Rust Crates Guide**](docs/rust.md) | Crate layout, feature flags, `HtmlSplitter`, `JsonSplitter`, `ChunkMeta`, `HfTokenizerSizer`, MSRV |
+| [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, `ChunkMeta` sidecar, `xxh3` hashing, HTML/JSON/table splitters, `PrefixSpans`, PEP 3118 & N-API |
+| [**Changelog**](CHANGELOG.md) | Release notes for `0.3.1`, `0.3.0`, `0.2.1`, `0.2.0`, `0.1.1`, and `0.1.0` |
 
 ## Benchmarks
 

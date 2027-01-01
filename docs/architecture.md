@@ -65,19 +65,33 @@ Throughput on 1 MiB inputs (Criterion `--quick`): **7.02–7.25 GiB/s**.
 
 ## 5. Single-Pass `PreparedSizer` (Zero Quadratic BPE)
 
-`TokenSizer::prepare_prefix_offsets` is an object-safe hook returning `Option<Vec<u32>>`:
+`TokenSizer::prepare_prefix_offsets` and `TokenSizer::prepare_prefix_spans` are object-safe hooks:
 - `FastSimdEstimator` returns `None` (`PreparedSizer::Direct` — zero allocation).
-- `ExactBpeSizer` (`OnceLock`-cached `cl100k_base` / `o200k_base`) encodes each UTF-8 document **once**, records exclusive byte end offsets per token, and answers every `count_range(start, end)` query inside `TextSplitter` and `AstSplitter` in **$O(\log T)$** via `partition_point`.
+- `ExactBpeSizer` (`OnceLock`-cached `cl100k_base` / `o200k_base`) returns `PrefixOffsets(Vec<u32>)` for contiguous tokens and answers `count_range(start, end)` in **$O(\log T)$** via `partition_point`.
+- `HfTokenizerSizer` (`tokenizers 0.23`, pure-Rust `fancy-regex`) returns `PrefixSpans(starts, ends)` so whitespace-stripping models (e.g., WordPiece/Whitespace) answer `count_range(start, end)` exactly even when gaps exist between consecutive token byte offsets.
 
 ---
 
-## 6. Zero-Copy Python Buffer Protocol (`abi3-py311`)
+## 6. Opt-In `ChunkMeta` Sidecar & `xxh3` Incremental Diffing
 
-- `BufferView` implements PEP 3118 `__getbuffer__` / `__releasebuffer__`:
-  - Rejects `PyBUF_WRITABLE` with `PyBufferError`.
-  - Exposes contiguous 1D typed memory (`"I\0"` for `u32`, `"H\0"` for `u16`, `"B\0"` for `u8`).
-  - Stores `shape` and `strides` in a heap-boxed `[isize; 2]` and increments `view.obj`'s refcount so pointers stay valid even if the parent `ChunkResult` is deleted while a `memoryview` or `np.ndarray` is held.
-- `chunk_text` and `chunk_text_bytes` build lists directly via `ffi::PyList_New` + `ffi::PyList_SetItem` with no intermediate Rust `Vec`/`String` allocations.
+- Kept completely separate from `ChunkIndex` so the default fast path pays **zero** memory or CPU overhead.
+- Uses an interned string arena (`strings`), CSR-encoded `heading_offsets`/`heading_ids`, `symbol_ids`/`parent_symbol_ids`, `table_header_ids` (sentinel `NO_META = u32::MAX`), 1-based inclusive SIMD `memchr_iter(b'\n')` line numbers, and `xxhash_rust::xxh3::xxh3_64` content hashes (`~22 GiB/s`).
+- `diff_chunks(old_hashes, new_hashes)` uses a `HashMap<u64, VecDeque<u32>>` for multiset-exact duplicate handling and guarantees sorted `added`, `removed`, and `unchanged_new` index columns.
+
+---
+
+## 7. HTML, JSON/OpenAPI, and Header-Preserving Markdown Tables
+
+- **GFM tables (`text.rs`):** Detects pipe tables outside code fences, emits `ChunkKind::Table`, prevents `merge_spans` from merging across table boundaries, reserves header token cost on continuation chunks, and populates `table_header_ids` for `materialize_chunk_text`.
+- **HTML (`html.rs`):** Single-pass pure-Rust scanner skipping `<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`, and comments without bridging merges across skipped boundaries; emits `ChunkKind::HtmlBlock` with entity-decoded `<h1>`–`<h6>` breadcrumbs.
+- **JSON / OpenAPI (`json.rs`):** Flat-arena byte-span scanner using `memchr::memchr2` (no DOM allocation, `MAX_JSON_DEPTH = 128`); emits `ChunkKind::JsonNode` with JSONPath `heading_path`, `symbol`, and `parent_symbol`, falling back cleanly to `TextSplitter` on malformed/deep JSON.
+
+---
+
+## 8. Zero-Copy Bindings: Python (PEP 3118) & Node.js (`napi-rs` v3)
+
+- **Python (`abi3-py311`):** `BufferView` exposes read-only contiguous 1D typed memory (`"I\0"`, `"H\0"`, `"B\0"`, `"Q\0"` for `u64` hashes) holding an `Arc` to `ChunkIndex`, `ChunkMeta`, or `ChunkDiff`. `chunk_text` and `chunk_text_bytes` build lists directly via `ffi::PyList_New` + `ffi::PyList_SetItem`.
+- **Node.js / TypeScript (`napi-rs` v3):** Exposes `Uint32Array`, `Uint16Array`, `Uint8Array`, and `BigUint64Array` backed directly by Rust `Vec` allocations, dual CJS/ESM entrypoints with `index.d.ts`, and single-pass `chunkFilesText` to avoid double disk I/O.
 
 ---
 
@@ -103,4 +117,8 @@ cargo bench -p rustchunk-ast --bench ast_bench -- --quick
 # E2E Python competitor suite (isolated subprocesses, /usr/bin/time -f %M RSS)
 pip install -r benches/e2e/requirements.txt
 python benches/e2e/bench_compare.py
+
+# E2E Node.js suite (isolated subprocesses, /usr/bin/time -f %M RSS)
+pnpm --dir bindings/node run build
+node benches/e2e/bench_node.mjs
 ```

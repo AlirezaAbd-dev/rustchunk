@@ -21,9 +21,9 @@ bpe = ["rustchunk-token/bpe"]
 hf-tokenizer = ["rustchunk-token/hf-tokenizer"]
 
 [dependencies]
-rustchunk-core = { version = "0.3.0", path = "../rustchunk-core" }
-rustchunk-token = { version = "0.3.0", path = "../rustchunk-token" }
-rustchunk-ast = { version = "0.3.0", path = "../rustchunk-ast" }
+rustchunk-core = { version = "0.3.1", path = "../rustchunk-core" }
+rustchunk-token = { version = "0.3.1", path = "../rustchunk-token" }
+rustchunk-ast = { version = "0.3.1", path = "../rustchunk-ast" }
 clap.workspace = true
 walkdir.workspace = true
 rayon.workspace = true

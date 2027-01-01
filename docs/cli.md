@@ -32,8 +32,10 @@ rustchunk [OPTIONS] <PATHS>...
 
 | Flag | Values | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--mode` | `auto` \| `text` \| `markdown` \| `code` | `auto` | Splitting strategy. `auto` uses AST for `.py`/`.ts`/`.tsx`/`.rs`/`.go`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.java`/`.c`/`.h`/`.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.cs`/`.rb` (case-insensitive; `.h` maps to `C`), Markdown for `.md`/`.markdown`, and plain text otherwise. |
-| `--tokenizer` | `heuristic` \| `cl100k` \| `o200k` | `heuristic` | Token sizing backend (`cl100k` and `o200k` require the default `bpe` feature). |
+| `--mode` | `auto` \| `text` \| `markdown` \| `html` (`htm`) \| `json` (`openapi`) \| `code` | `auto` | Splitting strategy. `auto` uses AST for `.py`/`.ts`/`.tsx`/`.rs`/`.go`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.java`/`.c`/`.h`/`.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.cs`/`.rb` (case-insensitive; `.h` maps to `C`), Markdown for `.md`/`.markdown`, HTML for `.html`/`.htm`, JSON for `.json`, and plain text otherwise. |
+| `--tokenizer` | `heuristic` \| `cl100k` \| `o200k` \| `hf` | `heuristic` | Token sizing backend (`cl100k`/`o200k` require `bpe`; `hf` requires `hf-tokenizer` + `--tokenizer-file`). |
+| `--tokenizer-file` | `<PATH>` | none | Path to a HuggingFace `tokenizer.json` file (auto-selects HF tokenizer if `--tokenizer` is omitted/`heuristic`; loaded once and shared across Rayon workers). |
+| `--metadata` | flag | `false` | Emit `line_start`, `line_end`, 16-char hex `hash` (`xxh3`), and non-empty `symbol`, `parent_symbol`, `heading_path`, and `table_header` in JSONL output. |
 | `--max-tokens` | `1..=65535` | `512` | Maximum token budget per chunk. |
 | `--overlap` | `0..max_tokens` | `0` | Token overlap between consecutive chunks. |
 | `--min-tokens` | `0..=65535` | `32` | Minimum trailing chunk tokens before merging into the previous chunk. |
@@ -73,7 +75,13 @@ One JSON object per chunk with RFC 8259 escaping (safe for quotes, backslashes, 
 {"path":"README.md","start":678,"end":1493,"tokens":411,"kind":0}
 ```
 
-`kind` codes: `0` = `Plain`, `1` = `Heading`, `2` = `CodeBlock`, `3` = `AstSymbol`.
+With `--metadata`:
+
+```json
+{"path":"src/calc.py","start":0,"end":52,"tokens":14,"kind":3,"line_start":1,"line_end":3,"hash":"0123456789abcdef","symbol":"add","parent_symbol":"Calc"}
+```
+
+`kind` codes: `0` = `Plain`, `1` = `Heading`, `2` = `CodeBlock`, `3` = `AstSymbol`, `4` = `Table`, `5` = `HtmlBlock`, `6` = `JsonNode`.
 
 ---
 

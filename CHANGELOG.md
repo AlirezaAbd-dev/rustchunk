@@ -4,6 +4,16 @@ All notable changes to `rustchunk` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2027-01-01
+
+### Fixed
+- **`manylinux_2_28` wheel import error (`undefined symbol: le16toh` / `be16toh`):** Passed `CFLAGS=-D_DEFAULT_SOURCE` for Linux builds in `.github/workflows/release.yml` so `tree-sitter 0.25.10`'s `endian.h` expands `<endian.h>` macros cleanly under glibc 2.28 / `-std=c11`.
+- **Release CI wheel smoke test:** Added a post-build native-runner import & AST smoke check (`chunk_offsets(..., mode="python", include_metadata=True)`) in `build-wheels` so an unimportable wheel can never reach PyPI.
+- **`x86_64-unknown-linux-musl` Node.js container build:** Replaced `corepack` / `npm install -g pnpm@10` with `npm install -g --force pnpm@10` (avoiding `EEXIST` on `/usr/local/bin/pnpm`) inside `ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-alpine`.
+
+### Documentation
+- Added [`docs/node.md`](docs/node.md) and updated `docs/python.md`, `docs/cli.md`, `docs/rust.md`, `docs/architecture.md`, `bindings/python/README.md`, and `README.md` for all `v0.3.x` features (Node.js bindings, `ChunkMeta`, `xxh3` diffing, HTML/JSON/GFM tables, and HuggingFace `tokenizer.json`).
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

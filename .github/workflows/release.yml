@@ -57,10 +57,21 @@ jobs:
         with:
           python-version: "3.12"
       - uses: PyO3/maturin-action@v1
+        env:
+          CFLAGS: ${{ runner.os == 'Linux' && '-D_DEFAULT_SOURCE' || '' }}
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
           args: --release --manifest-path bindings/python/Cargo.toml --out dist ${{ matrix.args }}
+      - name: Smoke-test built wheel (native runners)
+        if: (matrix.os == 'ubuntu-latest' && matrix.target == 'x86_64' && !matrix.manylinux) || (matrix.os == 'macos-latest' && matrix.target == 'aarch64') || (matrix.os == 'windows-latest' && matrix.target == 'x64')
+        shell: bash
+        run: |
+          python -m venv .wheel-smoke
+          if [ -f .wheel-smoke/Scripts/python.exe ]; then PY=.wheel-smoke/Scripts/python.exe; else PY=.wheel-smoke/bin/python; fi
+          "$PY" -m pip install --quiet dist/*.whl
+          "$PY" -c "import rustchunk; r = rustchunk.chunk_offsets(b'def f():\n    return 1\n', mode='python', include_metadata=True); assert r.symbols == ['f'], r.symbols; print('WHEEL_SMOKE_OK', r.symbols)"
+          rm -rf .wheel-smoke
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux || 'default' }}
@@ -177,6 +188,8 @@ jobs:
         run: pnpm --dir bindings/node install --frozen-lockfile
       - name: Build native addon (non-musl)
         if: matrix.target != 'x86_64-unknown-linux-musl'
+        env:
+          CFLAGS: ${{ runner.os == 'Linux' && '-D_DEFAULT_SOURCE' || '' }}
         run: pnpm --dir bindings/node exec napi build --platform --release --target ${{ matrix.target }} ${{ matrix.args }}
       - name: Build native addon (x86_64-unknown-linux-musl)
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -185,8 +198,9 @@ jobs:
             -v "${{ github.workspace }}:/work" \
             -w /work/bindings/node \
             -e RUSTFLAGS="-C target-feature=-crt-static" \
+            -e CFLAGS="-D_DEFAULT_SOURCE" \
             ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-alpine \
-            sh -c "npm install -g pnpm@10 && pnpm install --frozen-lockfile && pnpm exec napi build --platform --release --target x86_64-unknown-linux-musl"
+            sh -c "npm install -g --force pnpm@10 && pnpm install --frozen-lockfile && pnpm exec napi build --platform --release --target x86_64-unknown-linux-musl"
       - uses: actions/upload-artifact@v4
         with:
           name: node-bindings-${{ matrix.target }}

@@ -1,6 +1,6 @@
 [package]
 name = "rustchunk-py"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -20,6 +20,6 @@ hf-tokenizer = ["rustchunk-token/hf-tokenizer"]
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
 rayon = "1"
-rustchunk-core = { version = "0.3.0", path = "../../crates/rustchunk-core" }
-rustchunk-token = { version = "0.3.0", path = "../../crates/rustchunk-token" }
-rustchunk-ast = { version = "0.3.0", path = "../../crates/rustchunk-ast" }
+rustchunk-core = { version = "0.3.1", path = "../../crates/rustchunk-core" }
+rustchunk-token = { version = "0.3.1", path = "../../crates/rustchunk-token" }
+rustchunk-ast = { version = "0.3.1", path = "../../crates/rustchunk-ast" }

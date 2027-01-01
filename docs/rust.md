@@ -1,11 +1,11 @@
 # Rust Crates Guide
 
-`rustchunk` is organized as a modular Rust workspace (dual-licensed `MIT OR Apache-2.0`). Per-crate MSRVs are verified in CI: **`1.81`** for `rustchunk-core` and `rustchunk-token`, and **`1.90`** for `rustchunk-ast` (`tree-sitter 0.25`) and `rustchunk-cli`.
+`rustchunk` is organized as a modular Rust workspace (dual-licensed `MIT OR Apache-2.0`). Per-crate MSRVs are verified empirically in CI: **`1.81`** for `rustchunk-core` and `rustchunk-token` (default & `bpe` features), and **`1.90`** for `rustchunk-token --all-features` (`hf-tokenizer`), `rustchunk-ast` (`tree-sitter 0.25`), and `rustchunk-cli`.
 
 | Crate | Purpose |
 | :--- | :--- |
-| [`rustchunk-core`](https://crates.io/crates/rustchunk-core) | `ChunkIndex` (SoA), `TextSplitter`, `merge_spans`, hybrid I/O, fence-aware parallel sharding, `PreparedSizer`, UTF-8 helpers |
-| [`rustchunk-token`](https://crates.io/crates/rustchunk-token) | `FastSimdEstimator` (AVX2/NEON/SWAR) and optional cached `ExactBpeSizer` (`cl100k`/`o200k`) |
+| [`rustchunk-core`](https://crates.io/crates/rustchunk-core) | `ChunkIndex` (SoA), `ChunkMeta` sidecar, `TextSplitter` (incl. header-preserving GFM tables), `HtmlSplitter`, `JsonSplitter`, `merge_spans`, `compute_chunk_hashes` / `diff_chunks`, `materialize_chunk_text`, hybrid I/O, parallel sharding, `PreparedSizer` |
+| [`rustchunk-token`](https://crates.io/crates/rustchunk-token) | `FastSimdEstimator` (AVX2/NEON/SWAR), optional cached `ExactBpeSizer` (`cl100k`/`o200k`), and optional cached `HfTokenizerSizer` (`tokenizer.json`) |
 | [`rustchunk-ast`](https://crates.io/crates/rustchunk-ast) | Feature-gated `tree-sitter` `AstSplitter` for Python, TypeScript, TSX, Rust, Go, JavaScript, Java, C, C++, C#, and Ruby |
 | [`rustchunk-cli`](https://crates.io/crates/rustchunk-cli) | Standalone `rustchunk` CLI binary |
 
@@ -16,6 +16,7 @@
 ### `rustchunk-token`
 - `default = []` — zero external dependencies beyond `rustchunk-core`.
 - `bpe` — enables `rustchunk_token::bpe::ExactBpeSizer` backed by `tiktoken-rs` (`cl100k_base` / `o200k_base`).
+- `hf-tokenizer` — enables `rustchunk_token::HfTokenizerSizer` (`from_file`, `from_bytes`, `load_cached_hf_tokenizer_file`, `load_cached_hf_tokenizer_bytes`) backed by `tokenizers 0.23` (`fancy-regex`), automatically stripping baked-in truncation and padding and using `PreparedSizer::PrefixSpans` for gapped token offsets.
 
 ### `rustchunk-ast`
 - `default = ["lang-all"]`
@@ -28,12 +29,12 @@
 ```toml
 # Minimal build with only Rust AST grammar and no BPE vocabulary dependency:
 [dependencies]
-rustchunk-core = "0.2"
-rustchunk-token = "0.2"
-rustchunk-ast = { version = "0.2", default-features = false, features = ["lang-rust"] }
+rustchunk-core = "0.3"
+rustchunk-token = "0.3"
+rustchunk-ast = { version = "0.3", default-features = false, features = ["lang-rust"] }
 
 # Or pick the smaller 5-language core group:
-rustchunk-ast = { version = "0.2", default-features = false, features = ["lang-core"] }
+rustchunk-ast = { version = "0.3", default-features = false, features = ["lang-core"] }
 ```
 
 ---
