@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
+use rayon::prelude::*;
 use rustchunk_ast::{AstLanguage, AstSplitter};
+use rustchunk_core::io::{load_file, ReusableBuffer, MMAP_THRESHOLD};
 use rustchunk_core::parallel::chunk_files_parallel;
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{ChunkConfig, Splitter, TokenSizer};
+use rustchunk_core::{ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, Splitter, TokenSizer};
 use rustchunk_token::FastSimdEstimator;
 use walkdir::WalkDir;
 
@@ -62,6 +64,10 @@ struct Args {
     /// Token sizing backend.
     #[arg(long, value_enum, default_value_t = Tokenizer::Heuristic)]
     tokenizer: Tokenizer,
+
+    /// Emit opt-in structural metadata (line_start, line_end, symbol, parent_symbol, heading_path).
+    #[arg(long, default_value_t = false)]
+    metadata: bool,
 }
 
 fn build_sizer(tokenizer: Tokenizer) -> io::Result<Box<dyn TokenSizer>> {
@@ -142,6 +148,40 @@ fn make_splitter(path: &Path, mode: Mode, config: ChunkConfig) -> Box<dyn Splitt
     }
 }
 
+fn split_file_with_metadata(
+    path: &Path,
+    mode: Mode,
+    bytes: &[u8],
+    config: ChunkConfig,
+    sizer: &dyn TokenSizer,
+) -> Result<(ChunkIndex, ChunkMeta), ChunkError> {
+    match mode {
+        Mode::Text => TextSplitter::new(false, config).split_with_metadata(bytes, sizer),
+        Mode::Markdown => TextSplitter::new(true, config).split_with_metadata(bytes, sizer),
+        Mode::Code => {
+            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if let Some(lang) = AstLanguage::from_extension(ext) {
+                    return AstSplitter::new(lang, config)
+                        .split_with_metadata(bytes, &config, sizer);
+                }
+            }
+            TextSplitter::new(false, config).split_with_metadata(bytes, sizer)
+        }
+        Mode::Auto => {
+            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if let Some(lang) = AstLanguage::from_extension(ext) {
+                    return AstSplitter::new(lang, config)
+                        .split_with_metadata(bytes, &config, sizer);
+                }
+                if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+                    return TextSplitter::new(true, config).split_with_metadata(bytes, sizer);
+                }
+            }
+            TextSplitter::new(false, config).split_with_metadata(bytes, sizer)
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
     let args = Args::parse();
     let config = ChunkConfig {
@@ -155,9 +195,36 @@ fn main() -> io::Result<()> {
     let sizer = build_sizer(args.tokenizer)?;
 
     let t0 = Instant::now();
-    let results = chunk_files_parallel(&files, sizer.as_ref(), &config, keep_indices, |path| {
-        make_splitter(path, args.mode, config)
-    });
+    type CliFileEntry = (PathBuf, usize, usize, Option<ChunkIndex>, Option<ChunkMeta>);
+    let results: Vec<Result<CliFileEntry, ChunkError>> = if args.metadata {
+        files
+            .par_iter()
+            .map_init(
+                || ReusableBuffer::with_capacity(MMAP_THRESHOLD as usize),
+                |buf, path| {
+                    let view = load_file(path, buf)?;
+                    let bytes = view.len();
+                    let (idx, meta) =
+                        split_file_with_metadata(path, args.mode, &view, config, sizer.as_ref())?;
+                    let chunks = idx.len();
+                    Ok((
+                        path.clone(),
+                        bytes,
+                        chunks,
+                        if keep_indices { Some(idx) } else { None },
+                        if keep_indices { Some(meta) } else { None },
+                    ))
+                },
+            )
+            .collect()
+    } else {
+        chunk_files_parallel(&files, sizer.as_ref(), &config, keep_indices, |path| {
+            make_splitter(path, args.mode, config)
+        })
+        .into_iter()
+        .map(|r| r.map(|info| (info.path, info.bytes, info.chunks, info.index, None)))
+        .collect()
+    };
     let elapsed = t0.elapsed();
 
     let mut total_bytes: u64 = 0;
@@ -170,12 +237,12 @@ fn main() -> io::Result<()> {
 
     for res in results {
         match res {
-            Ok(info) => {
+            Ok((path, bytes, chunks, index, meta)) => {
                 ok_files += 1;
-                total_bytes += info.bytes as u64;
-                total_chunks += info.chunks as u64;
+                total_bytes += bytes as u64;
+                total_chunks += chunks as u64;
 
-                if let Some(idx) = info.index {
+                if let Some(idx) = index {
                     match args.format {
                         OutputFormat::Stats => {}
                         OutputFormat::Offsets => {
@@ -183,7 +250,7 @@ fn main() -> io::Result<()> {
                                 writeln!(
                                     out,
                                     "{}\t{}\t{}\t{}\t{}",
-                                    info.path.display(),
+                                    path.display(),
                                     idx.starts[i],
                                     idx.ends[i],
                                     idx.token_lens[i],
@@ -192,15 +259,42 @@ fn main() -> io::Result<()> {
                             }
                         }
                         OutputFormat::Jsonl => {
-                            let path_str = info.path.to_string_lossy();
+                            let path_str = path.to_string_lossy();
                             for i in 0..idx.len() {
                                 out.write_all(b"{\"path\":")?;
                                 write_json_escaped(&mut out, &path_str)?;
-                                writeln!(
+                                write!(
                                     out,
-                                    ",\"start\":{},\"end\":{},\"tokens\":{},\"kind\":{}}}",
+                                    ",\"start\":{},\"end\":{},\"tokens\":{},\"kind\":{}",
                                     idx.starts[i], idx.ends[i], idx.token_lens[i], idx.kinds[i]
                                 )?;
+                                if let Some(ref m) = meta {
+                                    write!(
+                                        out,
+                                        ",\"line_start\":{},\"line_end\":{}",
+                                        m.line_starts[i], m.line_ends[i]
+                                    )?;
+                                    if let Some(sym) = m.symbol(i) {
+                                        out.write_all(b",\"symbol\":")?;
+                                        write_json_escaped(&mut out, sym)?;
+                                    }
+                                    if let Some(parent) = m.parent_symbol(i) {
+                                        out.write_all(b",\"parent_symbol\":")?;
+                                        write_json_escaped(&mut out, parent)?;
+                                    }
+                                    let hp = m.heading_path(i);
+                                    if !hp.is_empty() {
+                                        out.write_all(b",\"heading_path\":[")?;
+                                        for (hi, h) in hp.iter().enumerate() {
+                                            if hi > 0 {
+                                                out.write_all(b",")?;
+                                            }
+                                            write_json_escaped(&mut out, h)?;
+                                        }
+                                        out.write_all(b"]")?;
+                                    }
+                                }
+                                writeln!(out, "}}")?;
                             }
                         }
                     }

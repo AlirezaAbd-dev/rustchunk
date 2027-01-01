@@ -1,7 +1,8 @@
 use proptest::prelude::*;
 use rustchunk_core::merge::merge_spans;
 use rustchunk_core::parallel::{
-    chunk_large_slice_parallel, chunk_slice_parallel_with_threshold, PARALLEL_SLICE_THRESHOLD,
+    chunk_large_slice_parallel, chunk_slice_parallel_with_threshold,
+    chunk_slice_parallel_with_threshold_and_metadata, PARALLEL_SLICE_THRESHOLD,
 };
 use rustchunk_core::text::TextSplitter;
 use rustchunk_core::{ChunkConfig, ChunkIndex, Splitter, TokenSizer};
@@ -261,5 +262,41 @@ proptest! {
         prop_assert_eq!(par_out.ends, seq_out.ends);
         prop_assert_eq!(par_out.token_lens, seq_out.token_lens);
         prop_assert_eq!(par_out.kinds, seq_out.kinds);
+    }
+
+    #[test]
+    fn metadata_parallel_equals_sequential_invariants(
+        s in arb_adversarial_markdown(),
+        cfg in arb_chunk_config(),
+        num_shards in 2usize..=6usize,
+    ) {
+        let bytes = s.as_bytes();
+        let splitter = TextSplitter::new(true, cfg);
+
+        let (seq_idx, seq_meta) = splitter.split_with_metadata(bytes, &ByteDiv4).unwrap();
+        let (par_idx, par_meta) = chunk_slice_parallel_with_threshold_and_metadata(
+            bytes,
+            &splitter,
+            &ByteDiv4,
+            &cfg,
+            16,
+            num_shards,
+        )
+        .unwrap();
+
+        prop_assert_eq!(&par_idx.starts, &seq_idx.starts);
+        prop_assert_eq!(&par_idx.ends, &seq_idx.ends);
+        prop_assert_eq!(&par_meta, &seq_meta);
+
+        prop_assert_eq!(seq_meta.len(), seq_idx.len());
+        let mut prev_ls = 0u32;
+        for i in 0..seq_meta.len() {
+            let ls = seq_meta.line_starts[i];
+            let le = seq_meta.line_ends[i];
+            prop_assert!(ls >= 1, "line_start < 1 at {}", i);
+            prop_assert!(ls <= le, "line_start {} > line_end {} at {}", ls, le, i);
+            prop_assert!(ls >= prev_ls, "non-monotonic line_starts at {}", i);
+            prev_ls = ls;
+        }
     }
 }
