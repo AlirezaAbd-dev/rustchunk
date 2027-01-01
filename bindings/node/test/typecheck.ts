@@ -1,0 +1,37 @@
+import {
+  chunkFiles,
+  chunkOffsets,
+  chunkOffsetsSync,
+  chunkTextSync,
+  type ChunkOptions,
+  type ChunkResult,
+  type FileChunkResult,
+} from "../index.js";
+
+const opts: ChunkOptions = {
+  maxTokens: 128,
+  overlap: 16,
+  minTokens: 8,
+  mode: "markdown",
+  tokenizer: "heuristic",
+};
+
+export async function sampleConsumer(data: Buffer, paths: string[]): Promise<void> {
+  const syncRes: ChunkResult = chunkOffsetsSync(data, opts);
+  const starts: Uint32Array = syncRes.starts;
+  const ends: Uint32Array = syncRes.ends;
+  const lens: Uint16Array = syncRes.tokenLens;
+  const kinds: Uint8Array = syncRes.kinds;
+  console.log(starts.length, ends.length, lens.length, kinds.length);
+
+  const texts: string[] = chunkTextSync(data.toString("utf8"), { mode: "text" });
+  console.log(texts.length);
+
+  const asyncRes: ChunkResult = await chunkOffsets(new Uint8Array(data), { tokenizer: "cl100k" });
+  console.log(asyncRes.starts.byteLength);
+
+  const files: Array<FileChunkResult> = await chunkFiles(paths, { mode: "auto" });
+  for (const f of files) {
+    console.log(f.path, f.bytes, f.chunks.starts.length);
+  }
+}
