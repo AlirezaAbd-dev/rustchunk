@@ -2,7 +2,7 @@
 //!
 //! Scans JSON into a flat arena of exact byte spans without allocating a DOM tree,
 //! using SIMD `memchr::memchr2` for fast string skipping. Falls back cleanly to
-//! [`TextSplitter`] on malformed/truncated JSON or nesting deeper than [`MAX_JSON_DEPTH`].
+//! [`TextSplitter`] on malformed/truncated JSON or nesting deeper than `MAX_JSON_DEPTH` (128).
 
 use std::borrow::Cow;
 use std::collections::HashMap;

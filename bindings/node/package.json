@@ -1,8 +1,29 @@
 {
   "name": "rustchunk",
-  "version": "0.2.1",
-  "description": "Zero-copy, structure-aware text, Markdown, and AST code chunker for Node.js, Bun, and Deno powered by Rust",
+  "version": "0.3.0",
+  "description": "Zero-copy, structure-aware text, Markdown, HTML, JSON/OpenAPI, and AST code chunker for Node.js, Bun, and Deno powered by Rust",
   "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/AlirezaAbd-dev/rustchunk#readme",
+  "bugs": {
+    "url": "https://github.com/AlirezaAbd-dev/rustchunk/issues"
+  },
+  "keywords": [
+    "rag",
+    "chunking",
+    "llm",
+    "simd",
+    "tree-sitter",
+    "rust",
+    "napi",
+    "tokenizer",
+    "markdown",
+    "html",
+    "json",
+    "openapi"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
@@ -24,6 +45,7 @@
   },
   "napi": {
     "binaryName": "rustchunk",
+    "packageName": "rustchunk",
     "targets": [
       "x86_64-unknown-linux-gnu",
       "aarch64-unknown-linux-gnu",

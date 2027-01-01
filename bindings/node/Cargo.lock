@@ -854,7 +854,7 @@ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustchunk-ast"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "rustchunk-core",
  "tree-sitter",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "rustchunk-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "memchr",
  "memmap2",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "rustchunk-node"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "rustchunk-token"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "rustchunk-core",
  "tiktoken-rs",

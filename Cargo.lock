@@ -1131,7 +1131,7 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustchunk-ast"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "rustchunk-core",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "rustchunk-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "clap",
  "rayon",
@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "rustchunk-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "memchr",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "rustchunk-token"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "proptest",

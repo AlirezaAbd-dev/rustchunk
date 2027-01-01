@@ -4,6 +4,43 @@ All notable changes to `rustchunk` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+- **Node.js / TypeScript bindings (`bindings/node`, `napi-rs` v3):**
+  - Unscoped npm package `rustchunk` with dual CJS (`index.js`) / ESM (`index.mjs`) entrypoints and auto-generated `index.d.ts`.
+  - Exports `chunkOffsetsSync`, `chunkTextSync`, `chunkOffsets`, `chunkFiles`, single-pass `chunkFilesText`, and `diffChunks` returning zero-copy `Uint32Array`, `Uint16Array`, `Uint8Array`, and `BigUint64Array` views.
+  - Configured 6-target release matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`) in `.github/workflows/release.yml` with provenance publishing.
+  - Next.js / bundler note: add `"rustchunk"` to `serverExternalPackages` in `next.config.ts`.
+  - Reproducible Node.js E2E benchmark harness at `benches/e2e/bench_node.mjs`.
+- **Opt-in structural metadata (`ChunkMeta` sidecar):**
+  - Zero-overhead on the default `ChunkIndex` fast path.
+  - 1-based inclusive SIMD line numbers (`line_starts`, `line_ends`).
+  - Fence-aware Markdown heading breadcrumbs (`heading_path`).
+  - Single-pass `tree-sitter` AST `symbol` and `parent_symbol` extraction across all 11 supported languages (propagating across oversized split symbols).
+  - Wired into CLI (`--metadata`), Python (`include_metadata=True`), and Node.js (`includeMetadata: true`).
+- **SIMD `xxh3` content hashing & multiset incremental diffing:**
+  - Pure-Rust `xxhash-rust` (`xxh3_64`, ~22 GiB/s) producing `ChunkMeta.hashes` and standalone `compute_chunk_hashes` / `hash_bytes`.
+  - `ChunkDiff` and `diff_chunks` / `diffChunks` with multiset semantics for duplicate chunk hashes and strict index ordering guarantees.
+  - CLI `--metadata` emits 16-char lowercase hex `"hash"` strings to preserve full 64-bit precision in JSON.
+- **Header-preserving Markdown tables, HTML, and JSON/OpenAPI splitters (zero new `rustchunk-core` deps):**
+  - Marked `ChunkKind` `#[non_exhaustive]` and added `Table = 4`, `HtmlBlock = 5`, and `JsonNode = 6`.
+  - GFM Markdown pipe-table detection outside code fences; splits strictly at row boundaries, reserves header token budget on continuation chunks, records `table_header` in `ChunkMeta`, and exposes `materialize_chunk_text` (used automatically by Python `chunk_text` and Node `chunkTextSync` / `chunkFilesText`).
+  - Pure-Rust `HtmlSplitter` skipping `<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`, and comments without bridging merges across skipped elements, with entity-decoded `<h1>`–`<h6>` heading breadcrumbs.
+  - Pure-Rust flat-arena `JsonSplitter` using `memchr::memchr2` (`MAX_JSON_DEPTH = 128`) with JSONPath `heading_path`/`symbol`/`parent_symbol` and clean fallback to `TextSplitter` on malformed or deeply nested JSON.
+  - Consistent `"html"`/`"htm"` (`.html`/`.htm`) and `"json"`/`"openapi"` (`.json`) routing across CLI, Python, and Node.js.
+- **Universal HuggingFace `tokenizer.json` support (`hf-tokenizer` feature):**
+  - Added opt-in `tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }` (`0.23.2`, not in default features) to `rustchunk-token` and enabled in CLI, Python, and Node.js defaults.
+  - `HfTokenizerSizer` (`from_file`, `from_bytes`) strips baked-in truncation and padding on load (`with_truncation(None)`, `with_padding(None)`).
+  - Bounded 16-entry thread-safe caches (`load_cached_hf_tokenizer_file`, `load_cached_hf_tokenizer_bytes`).
+  - Backward-compatible `TokenSizer::prepare_prefix_spans` / `PreparedSizer::PrefixSpans` for exact `O(log T)` token counting on whitespace-stripping tokenizers (WordPiece/Whitespace).
+  - CLI `--tokenizer hf` / `--tokenizer-file <PATH>`, Python `tokenizer_path` / `tokenizer_json`, Node.js `tokenizerPath` / `tokenizerJson`.
+
+### Changed
+- **Updated MSRV breakdown** (verified empirically in `.github/workflows/ci.yml`):
+  - Rust `1.81`: `rustchunk-core` and `rustchunk-token` (default and `bpe` features).
+  - Rust `1.90`: `rustchunk-token --all-features` (`hf-tokenizer` via `tokenizers 0.23.2`), `rustchunk-ast`, `rustchunk-cli`, `bindings/python`, and `bindings/node`.
+
 ## [0.2.1] - 2027-01-01
 
 ### Changed

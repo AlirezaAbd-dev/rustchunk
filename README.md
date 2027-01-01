@@ -2,20 +2,23 @@
 
 [![CI](https://github.com/AlirezaAbd-dev/rustchunk/actions/workflows/ci.yml/badge.svg)](https://github.com/AlirezaAbd-dev/rustchunk/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/rustchunk.svg)](https://pypi.org/project/rustchunk/)
+[![npm](https://img.shields.io/npm/v/rustchunk.svg)](https://www.npmjs.com/package/rustchunk)
 [![crates.io](https://img.shields.io/crates/v/rustchunk-core.svg)](https://crates.io/crates/rustchunk-core)
+[![MSRV](https://img.shields.io/badge/MSRV-1.81%20(core)%20%7C%201.90%20(full)-orange.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
-Structure-aware, token-budgeted text, Markdown, and AST code chunker written in Rust.
-Zero-copy Python Buffer Protocol bindings (`abi3-py311`), runtime-dispatched AVX2/NEON/SWAR token estimation, and optional cached `cl100k_base` / `o200k_base` BPE sizing.
+Structure-aware, token-budgeted text, Markdown, HTML, JSON/OpenAPI, and AST code chunker written in Rust.
+Zero-copy **Python** (`abi3-py311`) and **Node.js / TypeScript** (`napi-rs` v3) bindings, runtime-dispatched AVX2/NEON/SWAR token estimation, optional cached `cl100k_base` / `o200k_base` BPE sizing, and universal HuggingFace `tokenizer.json` support.
 
 ## What is `rustchunk`?
 
 When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes, or AI coding tools, large documents and repositories must be split into token-sized chunks before embedding or sending to an LLM. Naive character splitting breaks mid-sentence, corrupts multibyte UTF-8 scripts (like Persian, Arabic, CJK, or emoji), cuts inside fenced code blocks or functions, and bottlenecks on Python regex overhead.
 
 `rustchunk` solves this in Rust while feeling native in Python:
-- **Structure-aware:** Keeps Markdown headings, fenced code blocks (```` ``` ```` / `~~~`), multilingual prose sentences (Latin `.`/`!`/`?`, Persian/Arabic `؟`/`۔`, CJK `。`/`！`/`？`), and source-code AST nodes (`Python`, `TypeScript`, `TSX`, `Rust`, `Go`, `JavaScript`/JSX, `Java`, `C`, `C++`, `C#`, `Ruby`) intact. Other languages and all UTF-8 human languages work cleanly via the SIMD `TextSplitter`.
-- **Zero-copy & cache-dense:** Returns byte-offset SoA arrays (`starts`, `ends`, `token_lens`, `kinds`) exposed directly to `memoryview` / `numpy.asarray` with zero string copies.
-- **Accurate token budgets:** Ships a ~7 GiB/s branchless AVX2/NEON/SWAR heuristic estimator and optional single-pass exact `tiktoken` (`cl100k_base` / `o200k_base`) sizing.
+- **Structure-aware:** Keeps Markdown headings, fenced code blocks (```` ``` ```` / `~~~`), header-preserving GFM Markdown tables (`ChunkKind::Table`), semantic HTML blocks (`<script>`/`<style>`/comments skipped), JSON/OpenAPI structural nodes (`heading_path` JSONPath breadcrumbs), multilingual prose sentences (Latin `.`/`!`/`?`, Persian/Arabic `؟`/`۔`, CJK `。`/`！`/`？`), and 11-language source-code AST nodes (`Python`, `TypeScript`, `TSX`, `Rust`, `Go`, `JavaScript`/JSX, `Java`, `C`, `C++`, `C#`, `Ruby`) intact.
+- **Zero-copy & cache-dense:** Returns byte-offset SoA arrays (`starts`, `ends`, `token_lens`, `kinds`) exposed directly to Python `memoryview` / `numpy.asarray` and Node.js `Uint32Array` / `Uint16Array` / `Uint8Array` / `BigUint64Array` with zero string copies.
+- **Opt-in structural metadata & incremental diffing:** Request 1-based line numbers, Markdown/HTML/JSON heading breadcrumbs, AST `symbol`/`parent_symbol`, repeated `table_header`, and SIMD `xxh3` content hashes (`~22 GiB/s`) with multiset-exact `diff_chunks` / `diffChunks`.
+- **Accurate token budgets:** Ships a ~7 GiB/s branchless AVX2/NEON/SWAR heuristic estimator, optional cached `tiktoken` (`cl100k_base` / `o200k_base`) sizing, and universal HuggingFace `tokenizer.json` support (`HfTokenizerSizer`, automatically stripping baked-in truncation/padding).
 
 ## Documentation
 
@@ -25,7 +28,7 @@ When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes
 | [**CLI Guide**](docs/cli.md) | `cargo install rustchunk-cli`, prebuilt binaries, flags, `stats` / `offsets` / `jsonl` schemas, `jq` pipelines |
 | [**Rust Crates Guide**](docs/rust.md) | Crate layout, feature flags, `chunk_bytes`, `chunk_files_parallel`, `ExactBpeSizer`, custom `TokenSizer` |
 | [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, hybrid I/O, `memmem` sharding, SIMD/SWAR math, sentence-boundary splitting, `PreparedSizer`, PEP 3118 lifetime model |
-| [**Changelog**](CHANGELOG.md) | Release notes for `0.2.0`, `0.1.1`, and `0.1.0` |
+| [**Changelog**](CHANGELOG.md) | Release notes for `0.3.0`, `0.2.1`, `0.2.0`, `0.1.1`, and `0.1.0` |
 
 ## Benchmarks
 
@@ -69,14 +72,84 @@ Covers Python, TypeScript, Rust, Go, JavaScript, Java, C, C++, and C# (Ruby is o
 > 2. On Corpus B, `chonkie 2.0.0`'s `CodeChunker` does not invoke `tree-sitter` (non-AST), so both apples-to-apples non-AST (`547.03 MiB/s`) and true `tree-sitter` AST (`13.93 MiB/s`, `717.89 ms` across 9 languages with per-language reusable `Parser` slots) numbers are reported transparently.
 > 3. Rust Criterion microbenchmark for oversized multilingual prose (`en` + `fa` + `cjk` sentence-boundary splitting): **664.27 MiB/s**.
 
-Reproduce all tables:
+Reproduce all Python tables:
 
 ```bash
 pip install -r benches/e2e/requirements.txt
 python benches/e2e/bench_compare.py
 ```
 
+### Node.js / TypeScript E2E Benchmarks
+
+**Environment:** Node `v24.11.1`, Linux x64 (12 cores), `rustchunk 0.3.0` (`napi-rs` v3). Each engine runs in an isolated subprocess (1 warmup + 5 timed iterations); Peak RSS via `/usr/bin/time -f %M`.
+
+#### Corpus A — Multilingual Markdown (in-memory, 20.0 MiB)
+
+| Engine | Median (ms) | Throughput (MiB/s) | Chunks | Peak RSS (MiB) |
+| :--- | ---: | ---: | ---: | ---: |
+| `rustchunk:chunkOffsetsSync (default)` | **29.49** | **678.13** | 16410 | **140.7** |
+| `rustchunk:chunkOffsetsSync (includeMetadata)` | 52.51 | 380.84 | 16410 | 153.2 |
+| `js:recursive:char:md (baseline)` | 116.49 | 171.69 | 10549 | 174.4 |
+| `rustchunk:chunkTextSync` | 245.14 | 81.58 | 16410 | 607.1 |
+
+#### Corpus B — 5,000 Small Files (disk I/O, 19.3 MiB)
+
+| Engine | Median (ms) | Throughput (MiB/s) | Chunks | Peak RSS (MiB) |
+| :--- | ---: | ---: | ---: | ---: |
+| `js:fs+recursive:char (baseline)` | 35.47 | 543.40 | 15000 | 67.3 |
+| `rustchunk:chunkFiles (offsets)` | 54.66 | 352.59 | 15000 | 156.0 |
+| `rustchunk:chunkFilesText (single-pass + meta)` | 135.55 | 142.19 | 15000 | 336.6 |
+
+#### Corpus C — Multi-Language Code (9 languages, 9.8 MiB)
+
+| Engine | Median (ms) | Throughput (MiB/s) | Chunks | Peak RSS (MiB) |
+| :--- | ---: | ---: | ---: | ---: |
+| `rustchunk:chunkFiles (text mode, non-AST)` | **3.80** | **2589.20** | 9656 | **56.1** |
+| `rustchunk:chunkFiles (tree-sitter AST + meta)` | 560.96 | 17.55 | 9656 | 270.5 |
+
+Reproduce Node.js tables:
+
+```bash
+pnpm --dir bindings/node run build
+node benches/e2e/bench_node.mjs
+```
+
 ## Quickstart
+
+### Node.js / TypeScript
+
+```bash
+npm install rustchunk
+```
+
+```ts
+import { chunkOffsetsSync, chunkFilesText, diffChunks } from "rustchunk";
+
+const buf = Buffer.from("# Title\n\nFast zero-copy chunking with SIMD scanning.\n");
+const res = chunkOffsetsSync(buf, {
+  maxTokens: 512,
+  overlap: 64,
+  mode: "markdown", // "text" | "markdown" | "html" | "json" | "openapi" | "python" | ...
+  tokenizer: "heuristic", // "heuristic" | "cl100k" | "o200k" | "hf"
+  includeMetadata: true,
+});
+
+// Zero-copy TypedArray views + opt-in metadata
+console.log(res.starts, res.ends, res.tokenLens, res.kinds);
+console.log(res.lineStarts, res.lineEnds, res.hashes, res.headingPaths, res.tableHeaders);
+
+// Multiset-exact incremental diffing
+const diff = diffChunks(res.hashes!, res.hashes!);
+
+// Single-pass async file chunking with a HuggingFace tokenizer.json
+const files = await chunkFilesText(["./docs/guide.md"], {
+  mode: "auto",
+  tokenizerPath: "./tokenizer.json",
+  includeMetadata: true,
+});
+```
+
+> **Next.js / bundlers:** Add `serverExternalPackages: ["rustchunk"]` to `next.config.ts` so the native `.node` addon is resolved externally.
 
 ### Python (Zero-Copy Buffer Protocol)
 
@@ -107,9 +180,16 @@ files = rustchunk.chunk_files(["README.md", "crates/rustchunk-core/src/lib.rs"])
 
 ```bash
 cargo install rustchunk-cli
-rustchunk ./repo --mode auto --tokenizer heuristic --format jsonl
+rustchunk ./repo --mode auto --tokenizer heuristic --format jsonl --metadata
 rustchunk ./docs --mode markdown --tokenizer cl100k --max-tokens 512 --overlap 64 --format stats
+rustchunk ./docs --mode auto --tokenizer-file ./tokenizer.json --format jsonl --metadata
 ```
+
+### MSRV (Minimum Supported Rust Version)
+
+Verified empirically in CI:
+- **Rust `1.81`:** `rustchunk-core` and `rustchunk-token` (default and `bpe` features)
+- **Rust `1.90`:** `rustchunk-token --all-features` (`hf-tokenizer`), `rustchunk-ast`, `rustchunk-cli`, `bindings/python`, and `bindings/node`
 
 ### Rust
 
