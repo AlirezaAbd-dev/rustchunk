@@ -261,3 +261,154 @@ test("single-pass chunkFilesText matches byte-offset slices across Markdown and 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("includeMetadata defaults to undefined across sync and async APIs", async () => {
+  const buf = Buffer.from(MD_SAMPLE, "utf8");
+  const syncRes = chunkOffsetsSync(buf, { mode: "markdown" });
+  const syncFalse = chunkOffsetsSync(buf, { mode: "markdown", includeMetadata: false });
+  const asyncRes = await chunkOffsets(buf, { mode: "markdown" });
+
+  for (const r of [syncRes, syncFalse, asyncRes]) {
+    assert.equal(r.lineStarts, undefined);
+    assert.equal(r.lineEnds, undefined);
+    assert.equal(r.symbols, undefined);
+    assert.equal(r.parentSymbols, undefined);
+    assert.equal(r.headingPaths, undefined);
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "rustchunk-node-nometa-"));
+  try {
+    const mdPath = path.join(tmpDir, "doc.md");
+    await fs.writeFile(mdPath, MD_SAMPLE, "utf8");
+    const [f] = await chunkFiles([mdPath]);
+    const [ft] = await chunkFilesText([mdPath]);
+    for (const r of [f.chunks, ft]) {
+      assert.equal(r.lineStarts, undefined);
+      assert.equal(r.lineEnds, undefined);
+      assert.equal(r.symbols, undefined);
+      assert.equal(r.parentSymbols, undefined);
+      assert.equal(r.headingPaths, undefined);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("includeMetadata: LF/CRLF line numbers, fence isolation, heading stack resets", async () => {
+  const md = [
+    "# Top",
+    "",
+    "## Sub A",
+    "",
+    "```bash",
+    "# NOT A HEADING",
+    "echo hi",
+    "```",
+    "",
+    "### Deep",
+    "",
+    "~~~python",
+    "## ALSO NOT A HEADING",
+    "~~~",
+    "",
+    "## Sub B",
+    "",
+    "Body under Sub B.",
+    "",
+  ].join("\n");
+
+  const res = chunkOffsetsSync(Buffer.from(md, "utf8"), {
+    maxTokens: 6,
+    minTokens: 0,
+    mode: "markdown",
+    includeMetadata: true,
+  });
+  const asyncRes = await chunkOffsets(Buffer.from(md, "utf8"), {
+    maxTokens: 6,
+    minTokens: 0,
+    mode: "markdown",
+    includeMetadata: true,
+  });
+
+  assert.ok(res.lineStarts instanceof Uint32Array);
+  assert.ok(res.lineEnds instanceof Uint32Array);
+  assert.equal(res.lineStarts.length, res.starts.length);
+  assert.equal(res.lineEnds.length, res.starts.length);
+  assert.deepEqual(asyncRes.lineStarts, res.lineStarts);
+  assert.deepEqual(asyncRes.lineEnds, res.lineEnds);
+  assert.deepEqual(asyncRes.headingPaths, res.headingPaths);
+
+  for (let i = 0; i < res.starts.length; i++) {
+    assert.ok(res.lineStarts[i] >= 1 && res.lineStarts[i] <= res.lineEnds[i]);
+  }
+  const flatHeadings = res.headingPaths.flat();
+  assert.ok(!flatHeadings.includes("NOT A HEADING"));
+  assert.ok(!flatHeadings.includes("ALSO NOT A HEADING"));
+  assert.ok(res.headingPaths.some((p) => p.length === 3 && p[0] === "Top" && p[1] === "Sub A" && p[2] === "Deep"));
+  assert.ok(res.headingPaths.some((p) => p.length === 2 && p[0] === "Top" && p[1] === "Sub B"));
+
+  // CRLF line counting accuracy.
+  const crlf = Buffer.from("line1\r\nline2\r\n\r\nline4\r\n", "utf8");
+  const crlfRes = chunkOffsetsSync(crlf, {
+    maxTokens: 4,
+    minTokens: 0,
+    mode: "text",
+    includeMetadata: true,
+  });
+  assert.equal(crlfRes.lineStarts[0], 1);
+  assert.ok(crlfRes.lineEnds[crlfRes.lineEnds.length - 1] >= 4);
+});
+
+test("includeMetadata: AST symbols, parentSymbols, and oversized split propagation", async () => {
+  const tsClass = [
+    "export class Calc {",
+    "  compute(x: number): number {",
+    ...Array.from({ length: 24 }, (_, i) => `    const v${i} = x + ${i};`),
+    "    return x;",
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+
+  const syncRes = chunkOffsetsSync(Buffer.from(tsClass, "utf8"), {
+    maxTokens: 24,
+    minTokens: 0,
+    mode: "ts",
+    includeMetadata: true,
+  });
+  assert.ok(syncRes.starts.length >= 2);
+  const matching = syncRes.symbols.filter(
+    (s, i) => s === "compute" && syncRes.parentSymbols[i] === "Calc",
+  );
+  assert.ok(matching.length >= 2, `expected oversized compute/Calc propagation, got ${JSON.stringify({ symbols: syncRes.symbols, parents: syncRes.parentSymbols })}`);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "rustchunk-node-meta-"));
+  try {
+    const tsPath = path.join(tmpDir, "calc.ts");
+    await fs.writeFile(tsPath, tsClass, "utf8");
+
+    const [f] = await chunkFiles([tsPath], {
+      maxTokens: 24,
+      minTokens: 0,
+      includeMetadata: true,
+    });
+    const [ft] = await chunkFilesText([tsPath], {
+      maxTokens: 24,
+      minTokens: 0,
+      includeMetadata: true,
+    });
+
+    assert.deepEqual(f.chunks.lineStarts, syncRes.lineStarts);
+    assert.deepEqual(f.chunks.lineEnds, syncRes.lineEnds);
+    assert.deepEqual(f.chunks.symbols, syncRes.symbols);
+    assert.deepEqual(f.chunks.parentSymbols, syncRes.parentSymbols);
+
+    assert.deepEqual(ft.lineStarts, syncRes.lineStarts);
+    assert.deepEqual(ft.lineEnds, syncRes.lineEnds);
+    assert.deepEqual(ft.symbols, syncRes.symbols);
+    assert.deepEqual(ft.parentSymbols, syncRes.parentSymbols);
+    assert.equal(ft.chunks.length, ft.length);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

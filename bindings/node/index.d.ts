@@ -54,14 +54,23 @@ export interface ChunkOptions {
   minTokens?: number
   mode?: string
   tokenizer?: string
+  includeMetadata?: boolean
 }
 
-/** Zero-copy chunk index exposing TypedArray columns backed directly by Rust `Vec` allocations. */
+/**
+ * Zero-copy chunk index exposing TypedArray columns backed directly by Rust `Vec` allocations,
+ * plus optional structural metadata fields populated when `includeMetadata: true`.
+ */
 export interface ChunkResult {
   starts: Uint32Array
   ends: Uint32Array
   tokenLens: Uint16Array
   kinds: Uint8Array
+  lineStarts?: Uint32Array
+  lineEnds?: Uint32Array
+  symbols?: Array<string | undefined | null>
+  parentSymbols?: Array<string | undefined | null>
+  headingPaths?: Array<Array<string>>
 }
 
 /** Synchronous chunking returning UTF-8 string slices. */
@@ -88,4 +97,9 @@ export interface FileTextChunkResult {
   tokenLens: Uint16Array
   kinds: Uint8Array
   length: number
+  lineStarts?: Uint32Array
+  lineEnds?: Uint32Array
+  symbols?: Array<string | undefined | null>
+  parentSymbols?: Array<string | undefined | null>
+  headingPaths?: Array<Array<string>>
 }

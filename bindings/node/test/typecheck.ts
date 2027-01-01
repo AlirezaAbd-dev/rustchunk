@@ -37,7 +37,10 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
     console.log(f.path, f.bytes, f.chunks.starts.length);
   }
 
-  const textFiles: Array<FileTextChunkResult> = await chunkFilesText(paths, { mode: "auto" });
+  const textFiles: Array<FileTextChunkResult> = await chunkFilesText(paths, {
+    mode: "auto",
+    includeMetadata: true,
+  });
   for (const f of textFiles) {
     const first: string = f.chunks[0];
     const s: Uint32Array = f.starts;
@@ -45,6 +48,11 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
     const tl: Uint16Array = f.tokenLens;
     const k: Uint8Array = f.kinds;
     const len: number = f.length;
-    console.log(f.path, first, s.length, e.length, tl.length, k.length, len);
+    const ls: Uint32Array | undefined = f.lineStarts;
+    const le: Uint32Array | undefined = f.lineEnds;
+    const syms: Array<string | null | undefined> | undefined = f.symbols;
+    const psyms: Array<string | null | undefined> | undefined = f.parentSymbols;
+    const hps: Array<Array<string>> | undefined = f.headingPaths;
+    console.log(f.path, first, s.length, e.length, tl.length, k.length, len, ls, le, syms, psyms, hps);
   }
 }

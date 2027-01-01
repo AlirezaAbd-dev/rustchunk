@@ -6,9 +6,13 @@ use rayon::prelude::*;
 use rustchunk_ast::{AstLanguage, AstSplitter};
 use rustchunk_core::io::{load_file, IoError, ReusableBuffer};
 use rustchunk_core::merge::merge_spans;
-use rustchunk_core::parallel::{chunk_files_parallel, chunk_large_slice_parallel};
+use rustchunk_core::parallel::{
+    chunk_files_parallel, chunk_large_slice_parallel, chunk_large_slice_parallel_with_metadata,
+};
 use rustchunk_core::text::TextSplitter;
-use rustchunk_core::{chunk_bytes, ChunkConfig, ChunkError, ChunkIndex, Splitter, TokenSizer};
+use rustchunk_core::{
+    chunk_bytes, ChunkConfig, ChunkError, ChunkIndex, ChunkMeta, Splitter, TokenSizer,
+};
 use rustchunk_token::FastSimdEstimator;
 
 /// Options controlling token budget, overlap, splitting mode, and tokenizer backend.
@@ -20,15 +24,53 @@ pub struct ChunkOptions {
     pub min_tokens: Option<u32>,
     pub mode: Option<String>,
     pub tokenizer: Option<String>,
+    pub include_metadata: Option<bool>,
 }
 
-/// Zero-copy chunk index exposing TypedArray columns backed directly by Rust `Vec` allocations.
+/// Zero-copy chunk index exposing TypedArray columns backed directly by Rust `Vec` allocations,
+/// plus optional structural metadata fields populated when `includeMetadata: true`.
 #[napi(object)]
 pub struct ChunkResult {
     pub starts: Uint32Array,
     pub ends: Uint32Array,
     pub token_lens: Uint16Array,
     pub kinds: Uint8Array,
+    pub line_starts: Option<Uint32Array>,
+    pub line_ends: Option<Uint32Array>,
+    pub symbols: Option<Vec<Option<String>>>,
+    pub parent_symbols: Option<Vec<Option<String>>>,
+    pub heading_paths: Option<Vec<Vec<String>>>,
+}
+
+type ConvertedMeta = (
+    Option<Uint32Array>,
+    Option<Uint32Array>,
+    Option<Vec<Option<String>>>,
+    Option<Vec<Option<String>>>,
+    Option<Vec<Vec<String>>>,
+);
+
+fn convert_meta(meta: Option<ChunkMeta>, len: usize) -> ConvertedMeta {
+    match meta {
+        None => (None, None, None, None, None),
+        Some(m) => {
+            let symbols: Vec<Option<String>> =
+                (0..len).map(|i| m.symbol(i).map(str::to_owned)).collect();
+            let parent_symbols: Vec<Option<String>> = (0..len)
+                .map(|i| m.parent_symbol(i).map(str::to_owned))
+                .collect();
+            let heading_paths: Vec<Vec<String>> = (0..len)
+                .map(|i| m.heading_path(i).into_iter().map(str::to_owned).collect())
+                .collect();
+            (
+                Some(Uint32Array::new(m.line_starts)),
+                Some(Uint32Array::new(m.line_ends)),
+                Some(symbols),
+                Some(parent_symbols),
+                Some(heading_paths),
+            )
+        }
+    }
 }
 
 impl ChunkResult {
@@ -38,6 +80,28 @@ impl ChunkResult {
             ends: Uint32Array::new(index.ends),
             token_lens: Uint16Array::new(index.token_lens),
             kinds: Uint8Array::new(index.kinds),
+            line_starts: None,
+            line_ends: None,
+            symbols: None,
+            parent_symbols: None,
+            heading_paths: None,
+        }
+    }
+
+    fn from_index_and_meta(index: ChunkIndex, meta: Option<ChunkMeta>) -> Self {
+        let len = index.len();
+        let (line_starts, line_ends, symbols, parent_symbols, heading_paths) =
+            convert_meta(meta, len);
+        Self {
+            starts: Uint32Array::new(index.starts),
+            ends: Uint32Array::new(index.ends),
+            token_lens: Uint16Array::new(index.token_lens),
+            kinds: Uint8Array::new(index.kinds),
+            line_starts,
+            line_ends,
+            symbols,
+            parent_symbols,
+            heading_paths,
         }
     }
 }
@@ -63,6 +127,11 @@ pub struct FileTextChunkResult {
     pub token_lens: Uint16Array,
     pub kinds: Uint8Array,
     pub length: u32,
+    pub line_starts: Option<Uint32Array>,
+    pub line_ends: Option<Uint32Array>,
+    pub symbols: Option<Vec<Option<String>>>,
+    pub parent_symbols: Option<Vec<Option<String>>>,
+    pub heading_paths: Option<Vec<Vec<String>>>,
 }
 
 fn validate_config(options: Option<&ChunkOptions>) -> Result<ChunkConfig> {
@@ -254,6 +323,96 @@ fn input_as_bytes<'a>(
     }
 }
 
+fn run_chunk_with_metadata(
+    bytes: &[u8],
+    config: ChunkConfig,
+    mode: &str,
+    sizer: &dyn TokenSizer,
+) -> Result<(ChunkIndex, ChunkMeta)> {
+    rustchunk_core::validate_input_len(bytes.len()).map_err(map_chunk_error)?;
+    match mode {
+        "text" | "code" => {
+            let sp = TextSplitter::new(false, config);
+            chunk_large_slice_parallel_with_metadata(bytes, &sp, sizer, &config)
+                .map_err(map_chunk_error)
+        }
+        "markdown" | "auto" => {
+            let sp = TextSplitter::new(true, config);
+            chunk_large_slice_parallel_with_metadata(bytes, &sp, sizer, &config)
+                .map_err(map_chunk_error)
+        }
+        other => {
+            if let Some(lang) = AstLanguage::from_name(other) {
+                AstSplitter::new(lang, config)
+                    .split_with_metadata(bytes, &config, sizer)
+                    .map_err(map_chunk_error)
+            } else {
+                Err(Error::new(
+                    Status::InvalidArg,
+                    format!("unsupported mode: {other}"),
+                ))
+            }
+        }
+    }
+}
+
+fn split_file_with_metadata(
+    path: &Path,
+    mode: &str,
+    bytes: &[u8],
+    config: ChunkConfig,
+    sizer: &dyn TokenSizer,
+) -> Result<(ChunkIndex, ChunkMeta)> {
+    match mode {
+        "text" => TextSplitter::new(false, config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
+        "markdown" => TextSplitter::new(true, config)
+            .split_with_metadata(bytes, sizer)
+            .map_err(map_chunk_error),
+        "code" => {
+            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if let Some(lang) = AstLanguage::from_extension(ext) {
+                    return AstSplitter::new(lang, config)
+                        .split_with_metadata(bytes, &config, sizer)
+                        .map_err(map_chunk_error);
+                }
+            }
+            TextSplitter::new(false, config)
+                .split_with_metadata(bytes, sizer)
+                .map_err(map_chunk_error)
+        }
+        "auto" => {
+            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if let Some(lang) = AstLanguage::from_extension(ext) {
+                    return AstSplitter::new(lang, config)
+                        .split_with_metadata(bytes, &config, sizer)
+                        .map_err(map_chunk_error);
+                }
+                if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+                    return TextSplitter::new(true, config)
+                        .split_with_metadata(bytes, sizer)
+                        .map_err(map_chunk_error);
+                }
+            }
+            TextSplitter::new(false, config)
+                .split_with_metadata(bytes, sizer)
+                .map_err(map_chunk_error)
+        }
+        other => {
+            if let Some(lang) = AstLanguage::from_name(other) {
+                AstSplitter::new(lang, config)
+                    .split_with_metadata(bytes, &config, sizer)
+                    .map_err(map_chunk_error)
+            } else {
+                TextSplitter::new(false, config)
+                    .split_with_metadata(bytes, sizer)
+                    .map_err(map_chunk_error)
+            }
+        }
+    }
+}
+
 /// Synchronous zero-copy offset chunking.
 ///
 /// Borrows `Buffer`/`Uint8Array` input bytes directly without copying and returns
@@ -266,10 +425,19 @@ pub fn chunk_offsets_sync(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "markdown")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let include_metadata = options
+        .as_ref()
+        .and_then(|o| o.include_metadata)
+        .unwrap_or(false);
     let sizer = build_sizer(&tokenizer)?;
     let bytes = input_as_bytes(&input);
-    let idx = run_chunk(bytes, config, &mode, sizer.as_ref())?;
-    Ok(ChunkResult::from_index(idx))
+    if include_metadata {
+        let (idx, meta) = run_chunk_with_metadata(bytes, config, &mode, sizer.as_ref())?;
+        Ok(ChunkResult::from_index_and_meta(idx, Some(meta)))
+    } else {
+        let idx = run_chunk(bytes, config, &mode, sizer.as_ref())?;
+        Ok(ChunkResult::from_index(idx))
+    }
 }
 
 /// Synchronous chunking returning UTF-8 string slices.
@@ -311,19 +479,27 @@ pub struct ChunkOffsetsTask {
     config: ChunkConfig,
     mode: String,
     tokenizer: String,
+    include_metadata: bool,
 }
 
 impl Task for ChunkOffsetsTask {
-    type Output = ChunkIndex;
+    type Output = (ChunkIndex, Option<ChunkMeta>);
     type JsValue = ChunkResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
         let sizer = build_sizer(&self.tokenizer)?;
-        run_chunk(&self.bytes, self.config, &self.mode, sizer.as_ref())
+        if self.include_metadata {
+            let (idx, meta) =
+                run_chunk_with_metadata(&self.bytes, self.config, &self.mode, sizer.as_ref())?;
+            Ok((idx, Some(meta)))
+        } else {
+            let idx = run_chunk(&self.bytes, self.config, &self.mode, sizer.as_ref())?;
+            Ok((idx, None))
+        }
     }
 
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(ChunkResult::from_index(output))
+    fn resolve(&mut self, _env: Env, (idx, meta): Self::Output) -> Result<Self::JsValue> {
+        Ok(ChunkResult::from_index_and_meta(idx, meta))
     }
 }
 
@@ -339,6 +515,10 @@ pub fn chunk_offsets(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "markdown")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let include_metadata = options
+        .as_ref()
+        .and_then(|o| o.include_metadata)
+        .unwrap_or(false);
     // Copy onto an owned Vec on the JS thread before executing off-thread.
     let bytes = input_as_bytes(&input).to_vec();
 
@@ -347,24 +527,54 @@ pub fn chunk_offsets(
         config,
         mode,
         tokenizer,
+        include_metadata,
     }))
 }
+
+type FileMetaEntry = (String, u32, ChunkIndex, Option<ChunkMeta>);
+type FileTextMetaEntry = (String, Vec<String>, ChunkIndex, Option<ChunkMeta>);
 
 pub struct ChunkFilesTask {
     paths: Vec<PathBuf>,
     config: ChunkConfig,
     mode: String,
     tokenizer: String,
+    include_metadata: bool,
 }
 
 impl Task for ChunkFilesTask {
-    type Output = Vec<(String, u32, ChunkIndex)>;
+    type Output = Vec<(String, u32, ChunkIndex, Option<ChunkMeta>)>;
     type JsValue = Vec<FileChunkResult>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         let sizer = build_sizer(&self.tokenizer)?;
         let config = self.config;
         let mode = &self.mode;
+
+        if self.include_metadata {
+            let results: Vec<Result<FileMetaEntry>> = self
+                .paths
+                .par_iter()
+                .map_init(
+                    || ReusableBuffer::with_capacity(64 * 1024),
+                    |buf, path| {
+                        let view =
+                            load_file(path, buf).map_err(|e| map_chunk_error(ChunkError::Io(e)))?;
+                        let bytes = u32::try_from(view.len()).map_err(|_| {
+                            Error::new(
+                                Status::InvalidArg,
+                                format!("file exceeds u32::MAX bytes: {}", path.display()),
+                            )
+                        })?;
+                        let (idx, meta) =
+                            split_file_with_metadata(path, mode, &view, config, sizer.as_ref())?;
+                        Ok((path.to_string_lossy().into_owned(), bytes, idx, Some(meta)))
+                    },
+                )
+                .collect();
+            return results.into_iter().collect();
+        }
+
         let results = chunk_files_parallel(&self.paths, sizer.as_ref(), &config, true, |path| {
             make_file_splitter(path, mode, config)
         });
@@ -382,6 +592,7 @@ impl Task for ChunkFilesTask {
                 info.path.to_string_lossy().into_owned(),
                 bytes,
                 info.index.unwrap_or_default(),
+                None,
             ));
         }
         Ok(out)
@@ -390,10 +601,10 @@ impl Task for ChunkFilesTask {
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
         Ok(output
             .into_iter()
-            .map(|(path, bytes, idx)| FileChunkResult {
+            .map(|(path, bytes, idx, meta)| FileChunkResult {
                 path,
                 bytes,
-                chunks: ChunkResult::from_index(idx),
+                chunks: ChunkResult::from_index_and_meta(idx, meta),
             })
             .collect())
     }
@@ -408,6 +619,10 @@ pub fn chunk_files(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "auto")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let include_metadata = options
+        .as_ref()
+        .and_then(|o| o.include_metadata)
+        .unwrap_or(false);
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
 
     Ok(AsyncTask::new(ChunkFilesTask {
@@ -415,6 +630,7 @@ pub fn chunk_files(
         config,
         mode,
         tokenizer,
+        include_metadata,
     }))
 }
 
@@ -423,18 +639,20 @@ pub struct ChunkFilesTextTask {
     config: ChunkConfig,
     mode: String,
     tokenizer: String,
+    include_metadata: bool,
 }
 
 impl Task for ChunkFilesTextTask {
-    type Output = Vec<(String, Vec<String>, ChunkIndex)>;
+    type Output = Vec<(String, Vec<String>, ChunkIndex, Option<ChunkMeta>)>;
     type JsValue = Vec<FileTextChunkResult>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         let sizer = build_sizer(&self.tokenizer)?;
         let config = self.config;
         let mode = &self.mode;
+        let include_metadata = self.include_metadata;
 
-        let results: Vec<Result<(String, Vec<String>, ChunkIndex)>> = self
+        let results: Vec<Result<FileTextMetaEntry>> = self
             .paths
             .par_iter()
             .map_init(
@@ -443,14 +661,21 @@ impl Task for ChunkFilesTextTask {
                     let view =
                         load_file(path, buf).map_err(|e| map_chunk_error(ChunkError::Io(e)))?;
                     let bytes: &[u8] = &view;
-                    let splitter = make_file_splitter(path, mode, config);
-                    chunk_bytes(bytes, splitter.as_ref(), sizer.as_ref(), &config, idx)
-                        .map_err(map_chunk_error)?;
+                    let (out_idx, out_meta) = if include_metadata {
+                        let (i, m) =
+                            split_file_with_metadata(path, mode, bytes, config, sizer.as_ref())?;
+                        (i, Some(m))
+                    } else {
+                        let splitter = make_file_splitter(path, mode, config);
+                        chunk_bytes(bytes, splitter.as_ref(), sizer.as_ref(), &config, idx)
+                            .map_err(map_chunk_error)?;
+                        (std::mem::take(idx), None)
+                    };
 
-                    let mut chunks = Vec::with_capacity(idx.len());
-                    for i in 0..idx.len() {
-                        let s = idx.starts[i] as usize;
-                        let e = idx.ends[i] as usize;
+                    let mut chunks = Vec::with_capacity(out_idx.len());
+                    for i in 0..out_idx.len() {
+                        let s = out_idx.starts[i] as usize;
+                        let e = out_idx.ends[i] as usize;
                         let slice = bytes.get(s..e).ok_or_else(|| {
                             Error::new(
                                 Status::GenericFailure,
@@ -473,8 +698,12 @@ impl Task for ChunkFilesTextTask {
                         chunks.push(text.to_owned());
                     }
 
-                    let out_idx = std::mem::take(idx);
-                    Ok((path.to_string_lossy().into_owned(), chunks, out_idx))
+                    Ok((
+                        path.to_string_lossy().into_owned(),
+                        chunks,
+                        out_idx,
+                        out_meta,
+                    ))
                 },
             )
             .collect();
@@ -485,8 +714,10 @@ impl Task for ChunkFilesTextTask {
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
         Ok(output
             .into_iter()
-            .map(|(path, chunks, idx)| {
+            .map(|(path, chunks, idx, meta)| {
                 let length = idx.len() as u32;
+                let (line_starts, line_ends, symbols, parent_symbols, heading_paths) =
+                    convert_meta(meta, idx.len());
                 FileTextChunkResult {
                     path,
                     chunks,
@@ -495,6 +726,11 @@ impl Task for ChunkFilesTextTask {
                     token_lens: Uint16Array::new(idx.token_lens),
                     kinds: Uint8Array::new(idx.kinds),
                     length,
+                    line_starts,
+                    line_ends,
+                    symbols,
+                    parent_symbols,
+                    heading_paths,
                 }
             })
             .collect())
@@ -511,6 +747,10 @@ pub fn chunk_files_text(
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "auto")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
+    let include_metadata = options
+        .as_ref()
+        .and_then(|o| o.include_metadata)
+        .unwrap_or(false);
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
 
     Ok(AsyncTask::new(ChunkFilesTextTask {
@@ -518,5 +758,6 @@ pub fn chunk_files_text(
         config,
         mode,
         tokenizer,
+        include_metadata,
     }))
 }
