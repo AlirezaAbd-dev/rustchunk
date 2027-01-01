@@ -313,12 +313,14 @@ mod tests {
         AstSplitter::new(AstLanguage::TypeScript, ChunkConfig::default())
             .split_into(ts, &ByteDiv4, &mut out);
         assert!(out.len() >= 2);
+        assert_eq!(ChunkKind::from(out.kinds[0]), ChunkKind::AstSymbol);
 
         let tsx = b"export const App = () => <div>Hello</div>;\n";
         out.clear();
         AstSplitter::new(AstLanguage::Tsx, ChunkConfig::default())
             .split_into(tsx, &ByteDiv4, &mut out);
         assert!(!out.is_empty());
+        assert_eq!(ChunkKind::from(out.kinds[0]), ChunkKind::AstSymbol);
     }
 
     #[cfg(feature = "lang-go")]
@@ -329,6 +331,7 @@ mod tests {
         AstSplitter::new(AstLanguage::Go, ChunkConfig::default())
             .split_into(code, &ByteDiv4, &mut out);
         assert!(out.len() >= 2);
+        assert_eq!(ChunkKind::from(out.kinds[0]), ChunkKind::AstSymbol);
     }
 
     #[cfg(feature = "lang-js")]
