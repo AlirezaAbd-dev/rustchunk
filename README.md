@@ -25,7 +25,7 @@ When building **RAG (Retrieval-Augmented Generation)** pipelines, search indexes
 | Guide | Contents |
 | :--- | :--- |
 | [**Python Guide**](docs/python.md) | `pip install rustchunk`, API comparison, metadata, `diff_chunks`, HTML/JSON/tables, HF tokenizers |
-| [**Node.js / TypeScript Guide**](docs/node.md) | `npm install rustchunk`, CJS/ESM + `index.d.ts`, `chunkFilesText`, `diffChunks`, Next.js config |
+| [**Node.js / TypeScript Guide**](docs/node.md) | `npm install rustchunk`, CJS/ESM + `index.d.ts`, `chunkFilesFlat`, `chunkFilesText`, `diffChunks`, Next.js config |
 | [**CLI Guide**](docs/cli.md) | `cargo install rustchunk-cli`, prebuilt binaries, flags, `--metadata`, `--tokenizer-file`, `jsonl` schemas |
 | [**Rust Crates Guide**](docs/rust.md) | Crate layout, feature flags, `HtmlSplitter`, `JsonSplitter`, `ChunkMeta`, `HfTokenizerSizer`, MSRV |
 | [**Architecture**](docs/architecture.md) | SoA `ChunkIndex`, `ChunkMeta` sidecar, `xxh3` hashing, HTML/JSON/table splitters, `PrefixSpans`, PEP 3118 & N-API |
@@ -82,31 +82,38 @@ python benches/e2e/bench_compare.py
 
 ### Node.js / TypeScript E2E Benchmarks
 
-**Environment:** Node `v24.11.1`, Linux x64 (12 cores), `rustchunk 0.3.0` (`napi-rs` v3). Each engine runs in an isolated subprocess (1 warmup + 5 timed iterations); Peak RSS via `/usr/bin/time -f %M`.
+**Environment:** Node `v22.21.1`, Linux x64 (16 cores), `rustchunk` (`perf/v0.3.2`, `napi-rs` v3). Each engine runs in an isolated subprocess (1 warmup + 5 timed iterations); Peak RSS via `/usr/bin/time -f %M`. In-memory corpora and path lists are preloaded outside the timed loop.
 
 #### Corpus A — Multilingual Markdown (in-memory, 20.0 MiB)
 
 | Engine | Median (ms) | Throughput (MiB/s) | Chunks | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: |
-| `rustchunk:chunkOffsetsSync (default)` | **29.49** | **678.13** | 16410 | **140.7** |
-| `rustchunk:chunkOffsetsSync (includeMetadata)` | 52.51 | 380.84 | 16410 | 153.2 |
-| `js:recursive:char:md (baseline)` | 116.49 | 171.69 | 10549 | 174.4 |
-| `rustchunk:chunkTextSync` | 245.14 | 81.58 | 16410 | 607.1 |
+| `rustchunk:chunkOffsetsSync (Buffer, zero-copy)` | **5.71** | **3,499.76** | 16410 | **116.5** |
+| `rustchunk:chunkOffsetsSync (string, UTF-16→UTF-8)` | 24.27 | 824.21 | 16410 | 136.6 |
+| `rustchunk:chunkOffsetsSync (Buffer + metadata)` | 22.74 | 879.38 | 16410 | 135.4 |
+| `rustchunk:chunkTextSync (Buffer)` | 68.42 | 292.30 | 16410 | 391.7 |
+| `js:recursive:char:md (baseline)` | 1.22 | 16,348.57 | 10549 | 114.8 |
 
 #### Corpus B — 5,000 Small Files (disk I/O, 19.3 MiB)
 
 | Engine | Median (ms) | Throughput (MiB/s) | Chunks | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: |
-| `js:fs+recursive:char (baseline)` | 35.47 | 543.40 | 15000 | 67.3 |
-| `rustchunk:chunkFiles (offsets)` | 54.66 | 352.59 | 15000 | 156.0 |
-| `rustchunk:chunkFilesText (single-pass + meta)` | 135.55 | 142.19 | 15000 | 336.6 |
+| `rustchunk:chunkFilesFlat (packed CSR)` | **5.73** | **3,363.02** | 15000 | **119.9** |
+| `rustchunk:chunkFiles (subarray views)` | 6.56 | 2,937.13 | 15000 | 140.8 |
+| `js:fs+recursive:char (baseline)` | 12.31 | 1,566.12 | 15000 | 121.7 |
+| `rustchunk:chunkFilesText (single-pass + meta)` | 33.21 | 580.38 | 15000 | 337.0 |
 
 #### Corpus C — Multi-Language Code (9 languages, 9.8 MiB)
 
 | Engine | Median (ms) | Throughput (MiB/s) | Chunks | Peak RSS (MiB) |
 | :--- | ---: | ---: | ---: | ---: |
-| `rustchunk:chunkFiles (text mode, non-AST)` | **3.80** | **2589.20** | 9656 | **56.1** |
-| `rustchunk:chunkFiles (tree-sitter AST + meta)` | 560.96 | 17.55 | 9656 | 270.5 |
+| `rustchunk:chunkFiles (text mode, non-AST)` | **1.12** | **8,808.17** | 9656 | **112.3** |
+| `rustchunk:chunkFiles (tree-sitter AST + meta)` | 257.80 | 38.19 | 9656 | 389.5 |
+
+> **Node.js performance notes:**
+> 1. Pass `Buffer` or `Uint8Array` to `chunkOffsetsSync` / `chunkTextSync` for the **zero-copy fast path** (`5.71 ms` / `3,499.76 MiB/s`, **4.25× faster** than passing a JS `string`, which forces a V8 UTF-16 → UTF-8 transcode and copy on every call).
+> 2. Use `chunkFilesFlat` for large multi-file batches (`5.73 ms` / `3,363.02 MiB/s` on 5,000 files via packed CSR TypedArrays — **4.66× faster** than per-file N-API marshaling). `chunkFiles` wraps the same packed transfer with lightweight `.subarray()` views (`6.56 ms`).
+> 3. The Node.js tables above were measured on a separate 16-core Linux x64 / Node `v22.21.1` host from the Python tables above (12-core Linux x64 / Python `3.14.4`).
 
 Reproduce Node.js tables:
 
@@ -143,6 +150,7 @@ console.log(res.lineStarts, res.lineEnds, res.hashes, res.headingPaths, res.tabl
 const diff = diffChunks(res.hashes!, res.hashes!);
 
 // Single-pass async file chunking with a HuggingFace tokenizer.json
+// (use `chunkFilesFlat` for packed CSR TypedArrays with zero per-file object allocation)
 const files = await chunkFilesText(["./docs/guide.md"], {
   mode: "auto",
   tokenizerPath: "./tokenizer.json",

@@ -175,7 +175,7 @@ jobs:
         if: matrix.target != 'x86_64-unknown-linux-musl'
         env:
           CFLAGS: ${{ runner.os == 'Linux' && '-D_DEFAULT_SOURCE' || '' }}
-        run: pnpm --dir bindings/node exec napi build --platform --release --target ${{ matrix.target }} ${{ matrix.args }}
+        run: pnpm --dir bindings/node exec napi build --platform --release --js native.js --dts native.d.ts --target ${{ matrix.target }} ${{ matrix.args }}
       - name: Build native addon (x86_64-unknown-linux-musl)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |
@@ -244,8 +244,8 @@ jobs:
       - name: Build Node native addons (arm64 + x64)
         run: |
           pnpm --dir bindings/node install --frozen-lockfile
-          pnpm --dir bindings/node exec napi build --platform --release --target aarch64-apple-darwin
-          pnpm --dir bindings/node exec napi build --platform --release --target x86_64-apple-darwin
+          pnpm --dir bindings/node exec napi build --platform --release --js native.js --dts native.d.ts --target aarch64-apple-darwin
+          pnpm --dir bindings/node exec napi build --platform --release --js native.js --dts native.d.ts --target x86_64-apple-darwin
       - uses: actions/upload-artifact@v4
         with:
           name: node-bindings-macos-all

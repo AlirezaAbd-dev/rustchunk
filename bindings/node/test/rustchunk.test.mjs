@@ -8,7 +8,9 @@ import { createRequire } from "node:module";
 
 import {
   chunkFiles,
+  chunkFilesFlat,
   chunkFilesText,
+  chunkFilesTextFlat,
   chunkOffsets,
   chunkOffsetsSync,
   chunkTextSync,
@@ -56,13 +58,17 @@ test("dual CJS and ESM entrypoints export identical API", () => {
   assert.equal(typeof cjs.chunkTextSync, "function");
   assert.equal(typeof cjs.chunkOffsets, "function");
   assert.equal(typeof cjs.chunkFiles, "function");
+  assert.equal(typeof cjs.chunkFilesFlat, "function");
   assert.equal(typeof cjs.chunkFilesText, "function");
+  assert.equal(typeof cjs.chunkFilesTextFlat, "function");
   assert.equal(typeof cjs.diffChunks, "function");
   assert.equal(typeof chunkOffsetsSync, "function");
   assert.equal(typeof chunkTextSync, "function");
   assert.equal(typeof chunkOffsets, "function");
   assert.equal(typeof chunkFiles, "function");
+  assert.equal(typeof chunkFilesFlat, "function");
   assert.equal(typeof chunkFilesText, "function");
+  assert.equal(typeof chunkFilesTextFlat, "function");
   assert.equal(typeof diffChunks, "function");
 });
 
@@ -588,4 +594,100 @@ test("hf tokenizerPath and tokenizerJson strip truncation/padding and validate a
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("chunkFilesFlat CSR layout and chunkFiles shared-backing subarray parity", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "rustchunk-flat-node-"));
+  try {
+    const f1 = path.join(tmpDir, "a.md");
+    const f2 = path.join(tmpDir, "b.md");
+    const f3 = path.join(tmpDir, "empty.md");
+    await fs.writeFile(f1, "# One\n\nFirst paragraph.\n\nSecond paragraph.\n", "utf8");
+    await fs.writeFile(f2, "# Two\n\nAnother file with سلام دنیا text.\n", "utf8");
+    await fs.writeFile(f3, "", "utf8");
+    const paths = [f1, f2, f3];
+
+    for (const includeMetadata of [false, true]) {
+      const opts = { maxTokens: 16, overlap: 0, minTokens: 0, mode: "markdown", includeMetadata };
+      const flat = await chunkFilesFlat(paths, opts);
+      const wrapped = await chunkFiles(paths, opts);
+
+      assert.equal(flat.paths.length, paths.length);
+      assert.equal(flat.bytes.length, paths.length);
+      assert.equal(flat.fileOffsets.length, paths.length + 1);
+      assert.equal(flat.fileOffsets[0], 0);
+      assert.equal(flat.fileOffsets[paths.length], flat.starts.length);
+      assert.equal(wrapped.length, paths.length);
+
+      // Verify subarray views share the exact same underlying ArrayBuffer.
+      assert.equal(wrapped[0].chunks.starts.buffer, wrapped[1].chunks.starts.buffer);
+      assert.equal(wrapped[0].chunks.ends.buffer, wrapped[1].chunks.ends.buffer);
+      assert.equal(wrapped[0].chunks.tokenLens.buffer, wrapped[1].chunks.tokenLens.buffer);
+      assert.equal(wrapped[0].chunks.kinds.buffer, wrapped[1].chunks.kinds.buffer);
+
+      for (let i = 0; i < paths.length; i++) {
+        const lo = flat.fileOffsets[i];
+        const hi = flat.fileOffsets[i + 1];
+        assert.equal(wrapped[i].path, flat.paths[i]);
+        assert.equal(wrapped[i].bytes, flat.bytes[i]);
+        assert.deepEqual(wrapped[i].chunks.starts, flat.starts.subarray(lo, hi));
+        assert.deepEqual(wrapped[i].chunks.ends, flat.ends.subarray(lo, hi));
+        assert.deepEqual(wrapped[i].chunks.tokenLens, flat.tokenLens.subarray(lo, hi));
+        assert.deepEqual(wrapped[i].chunks.kinds, flat.kinds.subarray(lo, hi));
+        if (includeMetadata) {
+          assert.deepEqual(wrapped[i].chunks.lineStarts, flat.lineStarts.subarray(lo, hi));
+          assert.deepEqual(wrapped[i].chunks.lineEnds, flat.lineEnds.subarray(lo, hi));
+          assert.deepEqual(wrapped[i].chunks.hashes, flat.hashes.subarray(lo, hi));
+          assert.deepEqual(wrapped[i].chunks.headingPaths, flat.headingPaths.slice(lo, hi));
+          assert.deepEqual(wrapped[i].chunks.symbols, flat.symbols.slice(lo, hi));
+          assert.deepEqual(wrapped[i].chunks.parentSymbols, flat.parentSymbols.slice(lo, hi));
+          assert.deepEqual(wrapped[i].chunks.tableHeaders, flat.tableHeaders.slice(lo, hi));
+        } else {
+          assert.equal(flat.lineStarts, undefined);
+          assert.equal(wrapped[i].chunks.lineStarts, undefined);
+        }
+      }
+      assert.equal(wrapped[2].chunks.starts.length, 0);
+
+      const textFlat = await chunkFilesTextFlat(paths, opts);
+      const textWrapped = await chunkFilesText(paths, opts);
+      assert.equal(textFlat.chunks.length, flat.starts.length);
+      assert.equal(textWrapped[0].starts.buffer, textWrapped[1].starts.buffer);
+      for (let i = 0; i < paths.length; i++) {
+        const lo = textFlat.fileOffsets[i];
+        const hi = textFlat.fileOffsets[i + 1];
+        assert.equal(textWrapped[i].length, hi - lo);
+        assert.deepEqual(textWrapped[i].chunks, textFlat.chunks.slice(lo, hi));
+      }
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Buffer, Uint8Array, and string input parity including metadata", async () => {
+  const buf = Buffer.from(MD_SAMPLE, "utf8");
+  const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  const opts = { maxTokens: 20, overlap: 4, minTokens: 0, mode: "markdown", includeMetadata: true };
+
+  const rBuf = chunkOffsetsSync(buf, opts);
+  const rU8 = chunkOffsetsSync(u8, opts);
+  const rStr = chunkOffsetsSync(MD_SAMPLE, opts);
+  const aBuf = await chunkOffsets(buf, opts);
+  const aU8 = await chunkOffsets(u8, opts);
+  const aStr = await chunkOffsets(MD_SAMPLE, opts);
+
+  for (const r of [rU8, rStr, aBuf, aU8, aStr]) {
+    assert.deepEqual(r.starts, rBuf.starts);
+    assert.deepEqual(r.ends, rBuf.ends);
+    assert.deepEqual(r.tokenLens, rBuf.tokenLens);
+    assert.deepEqual(r.kinds, rBuf.kinds);
+    assert.deepEqual(r.lineStarts, rBuf.lineStarts);
+    assert.deepEqual(r.lineEnds, rBuf.lineEnds);
+    assert.deepEqual(r.hashes, rBuf.hashes);
+    assert.deepEqual(r.headingPaths, rBuf.headingPaths);
+  }
+
+  assert.deepEqual(chunkTextSync(u8, opts), chunkTextSync(buf, opts));
+  assert.deepEqual(chunkTextSync(MD_SAMPLE, opts), chunkTextSync(buf, opts));
 });

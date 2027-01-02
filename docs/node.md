@@ -24,9 +24,13 @@ Dual CJS (`require("rustchunk")`) and ESM (`import { ... } from "rustchunk"`) en
 | `chunkOffsetsSync(input, options?)` | Sync (borrows input) | `ChunkResult` | Fastest in-memory zero-copy TypedArray offsets |
 | `chunkOffsets(input, options?)` | Async (libuv pool) | `Promise<ChunkResult>` | Non-blocking offset chunking (copies input safely on JS thread) |
 | `chunkTextSync(input, options?)` | Sync | `string[]` | Materialized chunks (auto-prepends Markdown table headers) |
-| `chunkFiles(paths, options?)` | Async (Rayon) | `Promise<FileChunkResult[]>` | Batch parallel disk I/O returning offset-only `ChunkResult` |
-| `chunkFilesText(paths, options?)` | Async (Rayon) | `Promise<FileTextChunkResult[]>` | Single-pass disk read returning both `string[]` and TypedArray offsets |
+| `chunkFiles(paths, options?)` | Async (Rayon) | `Promise<FileChunkResult[]>` | Batch parallel disk I/O returning per-file `.subarray()` views over a packed CSR batch |
+| `chunkFilesFlat(paths, options?)` | Async (Rayon) | `Promise<FlatFileChunksResult>` | Zero-wrapper packed CSR batch (6 TypedArrays total, or 9 with metadata) for maximum throughput |
+| `chunkFilesText(paths, options?)` | Async (Rayon) | `Promise<FileTextChunkResult[]>` | Single-pass disk read returning both `string[]` and `.subarray()` TypedArray views |
+| `chunkFilesTextFlat(paths, options?)` | Async (Rayon) | `Promise<FlatFileTextChunksResult>` | Zero-wrapper packed CSR batch with flat `chunks: string[]` |
 | `diffChunks(oldHashes, newHashes)` | Sync | `ChunkDiffResult` | Multiset-exact incremental diff over `BigUint64Array \| bigint[]` |
+
+> **Performance tip:** Pass `Buffer` or `Uint8Array` to `chunkOffsetsSync` / `chunkTextSync` for the **zero-copy fast path** (Rust borrows the bytes directly with no copy). Passing a JS `string` triggers a V8 UTF-16 → UTF-8 transcode and heap copy on every call. For large multi-file batches (thousands of files), prefer `chunkFilesFlat` to avoid per-file JS object allocation while keeping only a handful of N-API TypedArrays.
 
 ## `ChunkOptions`
 

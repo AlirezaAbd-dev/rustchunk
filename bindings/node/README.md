@@ -40,6 +40,11 @@ const files = await chunkFilesText(["./README.md"], {
 });
 ```
 
+## Performance Tips
+
+- Pass `Buffer` or `Uint8Array` to `chunkOffsetsSync` / `chunkTextSync` for the **zero-copy fast path** (Rust borrows the slice directly). Passing a JS `string` forces a V8 UTF-16 → UTF-8 transcode and copy on every call.
+- For large multi-file batches, `chunkFilesFlat(paths, options)` returns a packed CSR batch (`fileOffsets` + contiguous TypedArrays) with zero per-file JS object allocation. `chunkFiles(paths, options)` wraps the same packed transfer with lightweight `.subarray()` views.
+
 ## Next.js / Bundlers
 
 Because `rustchunk` ships a native `.node` addon, add it to `serverExternalPackages` in `next.config.ts` / `next.config.mjs`:

@@ -112,11 +112,25 @@ function workerMain(job) {
       return chunks;
     };
 
+    // Preload in-memory corpora and path lists outside the timed loop (matches bench_compare.py).
+    const mdBuf = fs.readFileSync(job.mdPath);
+    const mdText = mdBuf.toString("utf8");
+    const smallPaths = JSON.parse(fs.readFileSync(job.smallListPath, "utf8"));
+    const codePaths = JSON.parse(fs.readFileSync(job.codeListPath, "utf8"));
+
     const run = async () => {
       switch (job.id) {
-        case "a_offsets": {
-          const buf = fs.readFileSync(job.mdPath);
-          const r = rc.chunkOffsetsSync(buf, {
+        case "a_offsets_buf": {
+          const r = rc.chunkOffsetsSync(mdBuf, {
+            maxTokens: MAX_TOKENS,
+            overlap: OVERLAP_TOKENS,
+            mode: "markdown",
+            tokenizer: "heuristic",
+          });
+          return r.starts.length;
+        }
+        case "a_offsets_str": {
+          const r = rc.chunkOffsetsSync(mdText, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "markdown",
@@ -125,8 +139,7 @@ function workerMain(job) {
           return r.starts.length;
         }
         case "a_offsets_meta": {
-          const buf = fs.readFileSync(job.mdPath);
-          const r = rc.chunkOffsetsSync(buf, {
+          const r = rc.chunkOffsetsSync(mdBuf, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "markdown",
@@ -136,8 +149,7 @@ function workerMain(job) {
           return r.starts.length;
         }
         case "a_text": {
-          const text = fs.readFileSync(job.mdPath, "utf8");
-          const r = rc.chunkTextSync(text, {
+          const r = rc.chunkTextSync(mdBuf, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "markdown",
@@ -146,12 +158,10 @@ function workerMain(job) {
           return r.length;
         }
         case "a_js_baseline": {
-          const text = fs.readFileSync(job.mdPath, "utf8");
-          return jsRecursiveSplit(text, 2048, 256).length;
+          return jsRecursiveSplit(mdText, 2048, 256).length;
         }
         case "b_files": {
-          const paths = JSON.parse(fs.readFileSync(job.smallListPath, "utf8"));
-          const res = await rc.chunkFiles(paths, {
+          const res = await rc.chunkFiles(smallPaths, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "auto",
@@ -159,9 +169,17 @@ function workerMain(job) {
           });
           return res.reduce((acc, f) => acc + f.chunks.starts.length, 0);
         }
+        case "b_files_flat": {
+          const res = await rc.chunkFilesFlat(smallPaths, {
+            maxTokens: MAX_TOKENS,
+            overlap: OVERLAP_TOKENS,
+            mode: "auto",
+            tokenizer: "heuristic",
+          });
+          return res.starts.length;
+        }
         case "b_files_text_meta": {
-          const paths = JSON.parse(fs.readFileSync(job.smallListPath, "utf8"));
-          const res = await rc.chunkFilesText(paths, {
+          const res = await rc.chunkFilesText(smallPaths, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "auto",
@@ -171,16 +189,14 @@ function workerMain(job) {
           return res.reduce((acc, f) => acc + f.length, 0);
         }
         case "b_js_baseline": {
-          const paths = JSON.parse(fs.readFileSync(job.smallListPath, "utf8"));
           let total = 0;
-          for (const p of paths) {
+          for (const p of smallPaths) {
             total += jsRecursiveSplit(fs.readFileSync(p, "utf8"), 2048, 256).length;
           }
           return total;
         }
         case "c_code_text": {
-          const paths = JSON.parse(fs.readFileSync(job.codeListPath, "utf8"));
-          const res = await rc.chunkFiles(paths, {
+          const res = await rc.chunkFiles(codePaths, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "text",
@@ -189,8 +205,7 @@ function workerMain(job) {
           return res.reduce((acc, f) => acc + f.chunks.starts.length, 0);
         }
         case "c_code_ast_meta": {
-          const paths = JSON.parse(fs.readFileSync(job.codeListPath, "utf8"));
-          const res = await rc.chunkFiles(paths, {
+          const res = await rc.chunkFiles(codePaths, {
             maxTokens: MAX_TOKENS,
             overlap: OVERLAP_TOKENS,
             mode: "auto",
@@ -288,14 +303,16 @@ async function main() {
     const baseJob = { mdPath, smallListPath, codeListPath };
 
     const corpusA = [
-      ["rustchunk:chunkOffsetsSync (default)", "a_offsets"],
-      ["rustchunk:chunkOffsetsSync (includeMetadata)", "a_offsets_meta"],
-      ["rustchunk:chunkTextSync", "a_text"],
+      ["rustchunk:chunkOffsetsSync (Buffer, zero-copy)", "a_offsets_buf"],
+      ["rustchunk:chunkOffsetsSync (string, UTF-16->UTF-8)", "a_offsets_str"],
+      ["rustchunk:chunkOffsetsSync (Buffer + metadata)", "a_offsets_meta"],
+      ["rustchunk:chunkTextSync (Buffer)", "a_text"],
       ["js:recursive:char:md (baseline)", "a_js_baseline"],
     ].map(([name, id]) => ({ name, ...runSubprocess({ ...baseJob, id }) }));
 
     const corpusB = [
-      ["rustchunk:chunkFiles (offsets)", "b_files"],
+      ["rustchunk:chunkFilesFlat (packed CSR)", "b_files_flat"],
+      ["rustchunk:chunkFiles (offsets, subarray views)", "b_files"],
       ["rustchunk:chunkFilesText (single-pass + meta)", "b_files_text_meta"],
       ["js:fs+recursive:char (baseline)", "b_js_baseline"],
     ].map(([name, id]) => ({ name, ...runSubprocess({ ...baseJob, id }) }));

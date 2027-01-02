@@ -122,27 +122,43 @@ impl ChunkResult {
     }
 }
 
-/// Per-file chunking result returned by `chunkFiles`.
+/// Packed CSR batch result returned by `chunkFilesFlat`.
+///
+/// File `i` owns chunk indices `[fileOffsets[i], fileOffsets[i + 1])` in every
+/// flat column array. Only 6 TypedArrays (or 9 with `includeMetadata: true`) are
+/// allocated across the entire batch instead of per-file N-API buffers.
 #[napi(object)]
-pub struct FileChunkResult {
-    pub path: String,
-    pub bytes: u32,
-    pub chunks: ChunkResult,
+pub struct FlatFileChunksResult {
+    pub paths: Vec<String>,
+    pub bytes: Uint32Array,
+    pub file_offsets: Uint32Array,
+    pub starts: Uint32Array,
+    pub ends: Uint32Array,
+    pub token_lens: Uint16Array,
+    pub kinds: Uint8Array,
+    pub line_starts: Option<Uint32Array>,
+    pub line_ends: Option<Uint32Array>,
+    pub hashes: Option<BigUint64Array>,
+    pub symbols: Option<Vec<Option<String>>>,
+    pub parent_symbols: Option<Vec<Option<String>>>,
+    pub heading_paths: Option<Vec<Vec<String>>>,
+    pub table_headers: Option<Vec<Option<String>>>,
 }
 
-/// Single-pass per-file chunking result returned by `chunkFilesText`.
+/// Packed CSR batch result returned by `chunkFilesTextFlat`.
 ///
-/// Includes both zero-copy TypedArray offsets/metadata and UTF-8 chunk strings
-/// sliced from the same file buffer to avoid double disk I/O.
+/// Same flat CSR layout as `FlatFileChunksResult`, plus a flat `chunks` array
+/// of UTF-8 strings materialized from the same single disk read/mmap per file.
 #[napi(object)]
-pub struct FileTextChunkResult {
-    pub path: String,
+pub struct FlatFileTextChunksResult {
+    pub paths: Vec<String>,
+    pub bytes: Uint32Array,
+    pub file_offsets: Uint32Array,
     pub chunks: Vec<String>,
     pub starts: Uint32Array,
     pub ends: Uint32Array,
     pub token_lens: Uint16Array,
     pub kinds: Uint8Array,
-    pub length: u32,
     pub line_starts: Option<Uint32Array>,
     pub line_ends: Option<Uint32Array>,
     pub hashes: Option<BigUint64Array>,
@@ -461,12 +477,12 @@ fn make_file_splitter(path: &Path, mode: &str, config: ChunkConfig) -> Box<dyn S
 }
 
 fn input_as_bytes<'a>(
-    input: &'a Either3<String, BufferSlice<'a>, Uint8ArraySlice<'a>>,
+    input: &'a Either3<BufferSlice<'a>, Uint8ArraySlice<'a>, String>,
 ) -> &'a [u8] {
     match input {
-        Either3::A(s) => s.as_bytes(),
-        Either3::B(buf) => buf.as_ref(),
-        Either3::C(arr) => arr.as_ref(),
+        Either3::A(buf) => buf.as_ref(),
+        Either3::B(arr) => arr.as_ref(),
+        Either3::C(s) => s.as_bytes(),
     }
 }
 
@@ -588,7 +604,7 @@ fn split_file_with_metadata(
 /// TypedArray columns backed by Rust allocations.
 #[napi]
 pub fn chunk_offsets_sync(
-    input: Either3<String, BufferSlice<'_>, Uint8ArraySlice<'_>>,
+    input: Either3<BufferSlice<'_>, Uint8ArraySlice<'_>, String>,
     options: Option<ChunkOptions>,
 ) -> Result<ChunkResult> {
     let config = validate_config(options.as_ref())?;
@@ -613,7 +629,7 @@ pub fn chunk_offsets_sync(
 /// Synchronous chunking returning UTF-8 string slices.
 #[napi]
 pub fn chunk_text_sync(
-    input: Either3<String, BufferSlice<'_>, Uint8ArraySlice<'_>>,
+    input: Either3<BufferSlice<'_>, Uint8ArraySlice<'_>, String>,
     options: Option<ChunkOptions>,
 ) -> Result<Vec<String>> {
     let config = validate_config(options.as_ref())?;
@@ -693,7 +709,7 @@ impl Task for ChunkOffsetsTask {
 /// shared JS `Buffer`/`Uint8Array` memory is never read off-thread.
 #[napi(ts_return_type = "Promise<ChunkResult>")]
 pub fn chunk_offsets(
-    input: Either3<String, BufferSlice<'_>, Uint8ArraySlice<'_>>,
+    input: Either3<BufferSlice<'_>, Uint8ArraySlice<'_>, String>,
     options: Option<ChunkOptions>,
 ) -> Result<AsyncTask<ChunkOffsetsTask>> {
     let config = validate_config(options.as_ref())?;
@@ -721,7 +737,116 @@ pub fn chunk_offsets(
 type FileMetaEntry = (String, u32, ChunkIndex, Option<ChunkMeta>);
 type FileTextMetaEntry = (String, Vec<String>, ChunkIndex, Option<ChunkMeta>);
 
-pub struct ChunkFilesTask {
+pub struct PackedFlatChunks {
+    paths: Vec<String>,
+    bytes: Vec<u32>,
+    file_offsets: Vec<u32>,
+    starts: Vec<u32>,
+    ends: Vec<u32>,
+    token_lens: Vec<u16>,
+    kinds: Vec<u8>,
+    meta: Option<PackedFlatMeta>,
+}
+
+pub struct PackedFlatMeta {
+    line_starts: Vec<u32>,
+    line_ends: Vec<u32>,
+    hashes: Vec<u64>,
+    symbols: Vec<Option<String>>,
+    parent_symbols: Vec<Option<String>>,
+    heading_paths: Vec<Vec<String>>,
+    table_headers: Vec<Option<String>>,
+}
+
+pub struct PackedFlatTextChunks {
+    base: PackedFlatChunks,
+    chunks: Vec<String>,
+}
+
+fn pack_entries(
+    entries: Vec<(String, u32, ChunkIndex, Option<ChunkMeta>)>,
+    include_metadata: bool,
+) -> Result<PackedFlatChunks> {
+    let n_files = entries.len();
+    let total_chunks: usize = entries.iter().map(|(_, _, idx, _)| idx.len()).sum();
+    u32::try_from(total_chunks).map_err(|_| {
+        Error::new(
+            Status::InvalidArg,
+            format!("total chunk count {total_chunks} exceeds u32::MAX"),
+        )
+    })?;
+
+    let mut paths = Vec::with_capacity(n_files);
+    let mut bytes = Vec::with_capacity(n_files);
+    let mut file_offsets = Vec::with_capacity(n_files + 1);
+    file_offsets.push(0u32);
+
+    let mut starts = Vec::with_capacity(total_chunks);
+    let mut ends = Vec::with_capacity(total_chunks);
+    let mut token_lens = Vec::with_capacity(total_chunks);
+    let mut kinds = Vec::with_capacity(total_chunks);
+
+    let mut meta = include_metadata.then(|| PackedFlatMeta {
+        line_starts: Vec::with_capacity(total_chunks),
+        line_ends: Vec::with_capacity(total_chunks),
+        hashes: Vec::with_capacity(total_chunks),
+        symbols: Vec::with_capacity(total_chunks),
+        parent_symbols: Vec::with_capacity(total_chunks),
+        heading_paths: Vec::with_capacity(total_chunks),
+        table_headers: Vec::with_capacity(total_chunks),
+    });
+
+    for (path, file_bytes, idx, file_meta) in entries {
+        let len = idx.len();
+        paths.push(path);
+        bytes.push(file_bytes);
+        starts.extend_from_slice(&idx.starts);
+        ends.extend_from_slice(&idx.ends);
+        token_lens.extend_from_slice(&idx.token_lens);
+        kinds.extend_from_slice(&idx.kinds);
+        file_offsets.push(starts.len() as u32);
+
+        if let Some(ref mut pm) = meta {
+            if let Some(m) = file_meta {
+                pm.line_starts.extend_from_slice(&m.line_starts);
+                pm.line_ends.extend_from_slice(&m.line_ends);
+                pm.hashes.extend_from_slice(&m.hashes);
+                for i in 0..len {
+                    pm.symbols.push(m.symbol(i).map(str::to_owned));
+                    pm.parent_symbols
+                        .push(m.parent_symbol(i).map(str::to_owned));
+                    pm.heading_paths
+                        .push(m.heading_path(i).into_iter().map(str::to_owned).collect());
+                    pm.table_headers.push(m.table_header(i).map(str::to_owned));
+                }
+            } else {
+                pm.line_starts.resize(pm.line_starts.len() + len, 0);
+                pm.line_ends.resize(pm.line_ends.len() + len, 0);
+                pm.hashes.resize(pm.hashes.len() + len, 0);
+                pm.symbols.resize_with(pm.symbols.len() + len, || None);
+                pm.parent_symbols
+                    .resize_with(pm.parent_symbols.len() + len, || None);
+                pm.heading_paths
+                    .resize_with(pm.heading_paths.len() + len, Vec::new);
+                pm.table_headers
+                    .resize_with(pm.table_headers.len() + len, || None);
+            }
+        }
+    }
+
+    Ok(PackedFlatChunks {
+        paths,
+        bytes,
+        file_offsets,
+        starts,
+        ends,
+        token_lens,
+        kinds,
+        meta,
+    })
+}
+
+pub struct ChunkFilesFlatTask {
     paths: Vec<PathBuf>,
     config: ChunkConfig,
     mode: String,
@@ -731,9 +856,9 @@ pub struct ChunkFilesTask {
     include_metadata: bool,
 }
 
-impl Task for ChunkFilesTask {
-    type Output = Vec<(String, u32, ChunkIndex, Option<ChunkMeta>)>;
-    type JsValue = Vec<FileChunkResult>;
+impl Task for ChunkFilesFlatTask {
+    type Output = PackedFlatChunks;
+    type JsValue = FlatFileChunksResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
         let sizer = build_sizer_with_hf(
@@ -765,14 +890,15 @@ impl Task for ChunkFilesTask {
                     },
                 )
                 .collect();
-            return results.into_iter().collect();
+            let entries: Vec<FileMetaEntry> = results.into_iter().collect::<Result<_>>()?;
+            return pack_entries(entries, true);
         }
 
         let results = chunk_files_parallel(&self.paths, sizer.as_ref(), &config, true, |path| {
             make_file_splitter(path, mode, config)
         });
 
-        let mut out = Vec::with_capacity(results.len());
+        let mut entries = Vec::with_capacity(results.len());
         for res in results {
             let info = res.map_err(map_chunk_error)?;
             let bytes = u32::try_from(info.bytes).map_err(|_| {
@@ -781,34 +907,58 @@ impl Task for ChunkFilesTask {
                     format!("file exceeds u32::MAX bytes: {}", info.path.display()),
                 )
             })?;
-            out.push((
+            entries.push((
                 info.path.to_string_lossy().into_owned(),
                 bytes,
                 info.index.unwrap_or_default(),
                 None,
             ));
         }
-        Ok(out)
+        pack_entries(entries, false)
     }
 
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output
-            .into_iter()
-            .map(|(path, bytes, idx, meta)| FileChunkResult {
-                path,
-                bytes,
-                chunks: ChunkResult::from_index_and_meta(idx, meta),
-            })
-            .collect())
+    fn resolve(&mut self, _env: Env, packed: Self::Output) -> Result<Self::JsValue> {
+        let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths, table_headers) =
+            match packed.meta {
+                None => (None, None, None, None, None, None, None),
+                Some(m) => (
+                    Some(Uint32Array::new(m.line_starts)),
+                    Some(Uint32Array::new(m.line_ends)),
+                    Some(BigUint64Array::new(m.hashes)),
+                    Some(m.symbols),
+                    Some(m.parent_symbols),
+                    Some(m.heading_paths),
+                    Some(m.table_headers),
+                ),
+            };
+        Ok(FlatFileChunksResult {
+            paths: packed.paths,
+            bytes: Uint32Array::new(packed.bytes),
+            file_offsets: Uint32Array::new(packed.file_offsets),
+            starts: Uint32Array::new(packed.starts),
+            ends: Uint32Array::new(packed.ends),
+            token_lens: Uint16Array::new(packed.token_lens),
+            kinds: Uint8Array::new(packed.kinds),
+            line_starts,
+            line_ends,
+            hashes,
+            symbols,
+            parent_symbols,
+            heading_paths,
+            table_headers,
+        })
     }
 }
 
-/// Asynchronous batch-parallel file chunking using rustchunk's hybrid I/O + Rayon pipeline.
-#[napi(ts_return_type = "Promise<Array<FileChunkResult>>")]
-pub fn chunk_files(
+/// Asynchronous batch-parallel file chunking returning a packed CSR flat batch.
+///
+/// Transfers only 6 TypedArrays (or 9 with `includeMetadata: true`) across N-API
+/// regardless of file count, eliminating per-file TypedArray finalizer overhead.
+#[napi(ts_return_type = "Promise<FlatFileChunksResult>")]
+pub fn chunk_files_flat(
     paths: Vec<String>,
     options: Option<ChunkOptions>,
-) -> Result<AsyncTask<ChunkFilesTask>> {
+) -> Result<AsyncTask<ChunkFilesFlatTask>> {
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "auto")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
@@ -819,7 +969,7 @@ pub fn chunk_files(
         .unwrap_or(false);
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
 
-    Ok(AsyncTask::new(ChunkFilesTask {
+    Ok(AsyncTask::new(ChunkFilesFlatTask {
         paths: path_bufs,
         config,
         mode,
@@ -830,7 +980,7 @@ pub fn chunk_files(
     }))
 }
 
-pub struct ChunkFilesTextTask {
+pub struct ChunkFilesTextFlatTask {
     paths: Vec<PathBuf>,
     config: ChunkConfig,
     mode: String,
@@ -840,9 +990,9 @@ pub struct ChunkFilesTextTask {
     include_metadata: bool,
 }
 
-impl Task for ChunkFilesTextTask {
-    type Output = Vec<(String, Vec<String>, ChunkIndex, Option<ChunkMeta>)>;
-    type JsValue = Vec<FileTextChunkResult>;
+impl Task for ChunkFilesTextFlatTask {
+    type Output = PackedFlatTextChunks;
+    type JsValue = FlatFileTextChunksResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
         let sizer = build_sizer_with_hf(
@@ -854,7 +1004,7 @@ impl Task for ChunkFilesTextTask {
         let mode = &self.mode;
         let include_metadata = self.include_metadata;
 
-        let results: Vec<Result<FileTextMetaEntry>> = self
+        let results: Vec<Result<(FileTextMetaEntry, u32)>> = self
             .paths
             .par_iter()
             .map_init(
@@ -863,6 +1013,12 @@ impl Task for ChunkFilesTextTask {
                     let view =
                         load_file(path, buf).map_err(|e| map_chunk_error(ChunkError::Io(e)))?;
                     let bytes: &[u8] = &view;
+                    let file_bytes = u32::try_from(bytes.len()).map_err(|_| {
+                        Error::new(
+                            Status::InvalidArg,
+                            format!("file exceeds u32::MAX bytes: {}", path.display()),
+                        )
+                    })?;
                     let (out_idx, out_meta) = if include_metadata {
                         let (i, m) =
                             split_file_with_metadata(path, mode, bytes, config, sizer.as_ref())?;
@@ -914,60 +1070,76 @@ impl Task for ChunkFilesTextTask {
                     }
 
                     Ok((
-                        path.to_string_lossy().into_owned(),
-                        chunks,
-                        out_idx,
-                        out_meta,
+                        (
+                            path.to_string_lossy().into_owned(),
+                            chunks,
+                            out_idx,
+                            out_meta,
+                        ),
+                        file_bytes,
                     ))
                 },
             )
             .collect();
 
-        results.into_iter().collect()
+        let collected: Vec<(FileTextMetaEntry, u32)> =
+            results.into_iter().collect::<Result<_>>()?;
+        let total_chunks: usize = collected.iter().map(|((_, _, idx, _), _)| idx.len()).sum();
+        let mut flat_chunks = Vec::with_capacity(total_chunks);
+        let mut entries = Vec::with_capacity(collected.len());
+        for ((path, chunks, idx, meta), file_bytes) in collected {
+            flat_chunks.extend(chunks);
+            entries.push((path, file_bytes, idx, meta));
+        }
+        let base = pack_entries(entries, include_metadata)?;
+        Ok(PackedFlatTextChunks {
+            base,
+            chunks: flat_chunks,
+        })
     }
 
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output
-            .into_iter()
-            .map(|(path, chunks, idx, meta)| {
-                let length = idx.len() as u32;
-                let (
-                    line_starts,
-                    line_ends,
-                    hashes,
-                    symbols,
-                    parent_symbols,
-                    heading_paths,
-                    table_headers,
-                ) = convert_meta(meta, idx.len());
-                FileTextChunkResult {
-                    path,
-                    chunks,
-                    starts: Uint32Array::new(idx.starts),
-                    ends: Uint32Array::new(idx.ends),
-                    token_lens: Uint16Array::new(idx.token_lens),
-                    kinds: Uint8Array::new(idx.kinds),
-                    length,
-                    line_starts,
-                    line_ends,
-                    hashes,
-                    symbols,
-                    parent_symbols,
-                    heading_paths,
-                    table_headers,
-                }
-            })
-            .collect())
+    fn resolve(&mut self, _env: Env, packed: Self::Output) -> Result<Self::JsValue> {
+        let base = packed.base;
+        let (line_starts, line_ends, hashes, symbols, parent_symbols, heading_paths, table_headers) =
+            match base.meta {
+                None => (None, None, None, None, None, None, None),
+                Some(m) => (
+                    Some(Uint32Array::new(m.line_starts)),
+                    Some(Uint32Array::new(m.line_ends)),
+                    Some(BigUint64Array::new(m.hashes)),
+                    Some(m.symbols),
+                    Some(m.parent_symbols),
+                    Some(m.heading_paths),
+                    Some(m.table_headers),
+                ),
+            };
+        Ok(FlatFileTextChunksResult {
+            paths: base.paths,
+            bytes: Uint32Array::new(base.bytes),
+            file_offsets: Uint32Array::new(base.file_offsets),
+            chunks: packed.chunks,
+            starts: Uint32Array::new(base.starts),
+            ends: Uint32Array::new(base.ends),
+            token_lens: Uint16Array::new(base.token_lens),
+            kinds: Uint8Array::new(base.kinds),
+            line_starts,
+            line_ends,
+            hashes,
+            symbols,
+            parent_symbols,
+            heading_paths,
+            table_headers,
+        })
     }
 }
 
-/// Single-pass asynchronous batch-parallel file chunking returning both UTF-8 chunk strings
-/// and zero-copy TypedArray offsets/metadata from a single disk read/mmap per file.
-#[napi(ts_return_type = "Promise<Array<FileTextChunkResult>>")]
-pub fn chunk_files_text(
+/// Single-pass asynchronous batch-parallel file chunking returning a packed CSR flat batch
+/// with both UTF-8 chunk strings and TypedArray offsets/metadata.
+#[napi(ts_return_type = "Promise<FlatFileTextChunksResult>")]
+pub fn chunk_files_text_flat(
     paths: Vec<String>,
     options: Option<ChunkOptions>,
-) -> Result<AsyncTask<ChunkFilesTextTask>> {
+) -> Result<AsyncTask<ChunkFilesTextFlatTask>> {
     let config = validate_config(options.as_ref())?;
     let mode = resolve_mode(options.as_ref(), "auto")?;
     let tokenizer = resolve_tokenizer(options.as_ref())?;
@@ -978,7 +1150,7 @@ pub fn chunk_files_text(
         .unwrap_or(false);
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
 
-    Ok(AsyncTask::new(ChunkFilesTextTask {
+    Ok(AsyncTask::new(ChunkFilesTextFlatTask {
         paths: path_bufs,
         config,
         mode,
