@@ -71,7 +71,7 @@ fn bench_fast_simd_estimator(c: &mut Criterion) {
 #[cfg(feature = "hf-tokenizer")]
 fn bench_hf_tokenizer(c: &mut Criterion) {
     use rustchunk_core::text::TextSplitter;
-    use rustchunk_core::{ChunkConfig, ChunkIndex, PreparedSizer};
+    use rustchunk_core::{ChunkConfig, ChunkIndex};
     use rustchunk_token::HfTokenizerSizer;
 
     let fixture = r###"{
@@ -106,11 +106,10 @@ fn bench_hf_tokenizer(c: &mut Criterion) {
     group.throughput(Throughput::Bytes(bytes.len() as u64));
     group.bench_function("prepare_and_split_wordpiece", |b| {
         b.iter(|| {
-            let prep = PreparedSizer::new(&sizer, black_box(bytes));
             out.clear();
             rustchunk_core::chunk_bytes(black_box(bytes), &splitter, &sizer, &cfg, &mut out)
                 .unwrap();
-            black_box((prep.count_range(bytes, 0, bytes.len()), out.len()))
+            black_box(out.len())
         })
     });
     group.finish();

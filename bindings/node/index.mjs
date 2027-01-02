@@ -1,14 +1,16 @@
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const native = require("./index.js");
+const pkg = require("./index.js");
 
 export const {
   chunkOffsetsSync,
   chunkTextSync,
   chunkOffsets,
   chunkFiles,
+  chunkFilesFlat,
   chunkFilesText,
+  chunkFilesTextFlat,
   diffChunks,
-} = native;
-export default native;
+} = pkg;
+export default pkg;

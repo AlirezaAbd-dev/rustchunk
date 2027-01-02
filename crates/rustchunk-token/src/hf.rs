@@ -36,6 +36,8 @@ static BYTES_CACHE: OnceLock<Mutex<Vec<(BytesCacheKey, HfTokenizerSizer)>>> = On
 #[derive(Clone)]
 pub struct HfTokenizerSizer {
     tokenizer: Arc<Tokenizer>,
+    #[cfg(test)]
+    encode_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl HfTokenizerSizer {
@@ -45,11 +47,24 @@ impl HfTokenizerSizer {
         Arc::ptr_eq(&self.tokenizer, &other.tokenizer)
     }
 
+    #[cfg(test)]
+    pub(crate) fn encode_calls(&self) -> usize {
+        self.encode_calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_encode_calls(&self) {
+        self.encode_calls
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn sanitize(mut tok: Tokenizer) -> Result<Self, String> {
         tok.with_truncation(None).map_err(|e| e.to_string())?;
         tok.with_padding(None);
         Ok(Self {
             tokenizer: Arc::new(tok),
+            #[cfg(test)]
+            encode_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
     }
 
@@ -79,14 +94,13 @@ impl TokenSizer for HfTokenizerSizer {
             Ok(s) => Cow::Borrowed(s),
             Err(_) => String::from_utf8_lossy(slice),
         };
+        #[cfg(test)]
+        self.encode_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.tokenizer.encode(text.as_ref(), false) {
             Ok(enc) => enc.len().min(u16::MAX as usize) as u16,
             Err(_) => 0,
         }
-    }
-
-    fn prepare_prefix_offsets(&self, input: &[u8]) -> Option<Vec<u32>> {
-        self.prepare_prefix_spans(input).map(|(_, ends)| ends)
     }
 
     fn prepare_prefix_spans(&self, input: &[u8]) -> Option<(Vec<u32>, Vec<u32>)> {
@@ -97,6 +111,9 @@ impl TokenSizer for HfTokenizerSizer {
             return None;
         }
         let text = std::str::from_utf8(input).ok()?;
+        #[cfg(test)]
+        self.encode_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let enc = self.tokenizer.encode(text, false).ok()?;
         let offsets = enc.get_offsets();
         let mut starts = Vec::with_capacity(offsets.len());
@@ -372,5 +389,42 @@ mod tests {
         let f2 = load_cached_hf_tokenizer_file(&path).unwrap();
         assert!(f1.shares_backing(&f2));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn single_encode_for_text_split_and_metadata() {
+        let sizer = HfTokenizerSizer::from_bytes(WORDPIECE_WITH_TRUNC_AND_PAD.as_bytes()).unwrap();
+        let cfg = ChunkConfig {
+            max_tokens: 12,
+            overlap_tokens: 3,
+            min_chunk_tokens: 2,
+        };
+        let md = concat!(
+            "# Heading\n\n",
+            "hello world rust chunk fast zero copy text data hello world rust chunk fast zero copy text data\n\n",
+            "| col1 | col2 |\n| --- | --- |\n| hello world | rust chunk |\n| fast zero | copy text |\n\n",
+            "```rust\nhello world rust chunk fast zero copy text data\n```\n"
+        );
+        let bytes = md.as_bytes();
+        let splitter = TextSplitter::new(true, cfg);
+
+        sizer.reset_encode_calls();
+        let mut out = ChunkIndex::new();
+        rustchunk_core::chunk_bytes(bytes, &splitter, &sizer, &cfg, &mut out).unwrap();
+        assert!(!out.is_empty());
+        assert_eq!(
+            sizer.encode_calls(),
+            1,
+            "chunk_bytes with TextSplitter must call tokenizer.encode exactly once"
+        );
+
+        sizer.reset_encode_calls();
+        let (idx, _meta) = splitter.split_with_metadata(bytes, &sizer).unwrap();
+        assert!(!idx.is_empty());
+        assert_eq!(
+            sizer.encode_calls(),
+            1,
+            "split_with_metadata with TextSplitter must call tokenizer.encode exactly once"
+        );
     }
 }

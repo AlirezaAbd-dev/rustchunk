@@ -1,6 +1,8 @@
 import {
   chunkFiles,
+  chunkFilesFlat,
   chunkFilesText,
+  chunkFilesTextFlat,
   chunkOffsets,
   chunkOffsetsSync,
   chunkTextSync,
@@ -10,6 +12,8 @@ import {
   type ChunkResult,
   type FileChunkResult,
   type FileTextChunkResult,
+  type FlatFileChunksResult,
+  type FlatFileTextChunksResult,
 } from "../index.js";
 
 const opts: ChunkOptions = {
@@ -38,6 +42,14 @@ export async function sampleConsumer(data: Buffer, paths: string[]): Promise<voi
   for (const f of files) {
     console.log(f.path, f.bytes, f.chunks.starts.length);
   }
+
+  const flat: FlatFileChunksResult = await chunkFilesFlat(paths, { mode: "auto", includeMetadata: true });
+  const flatOffsets: Uint32Array = flat.fileOffsets;
+  const flatBytes: Uint32Array = flat.bytes;
+  console.log(flat.paths.length, flatOffsets.length, flatBytes.length, flat.starts.length);
+
+  const flatText: FlatFileTextChunksResult = await chunkFilesTextFlat(paths, { mode: "auto" });
+  console.log(flatText.chunks.length, flatText.fileOffsets.length);
 
   const textFiles: Array<FileTextChunkResult> = await chunkFilesText(paths, {
     mode: "auto",
